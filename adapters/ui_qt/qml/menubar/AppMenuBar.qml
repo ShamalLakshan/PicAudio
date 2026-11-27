@@ -62,24 +62,6 @@ RowLayout {
         if (helpMenu.visible) helpMenu.close();
     }
 
-    component MenuBarPopup: Menu {
-        id: menuRoot
-        topPadding: Math.round(4 * Theme.uiScale)
-        bottomPadding: Math.round(4 * Theme.uiScale)
-        leftPadding: Math.round(4 * Theme.uiScale)
-        rightPadding: Math.round(4 * Theme.uiScale)
-
-        delegate: MenuBarItem {}
-
-        background: Rectangle {
-            implicitWidth: Math.round(250 * Theme.uiScale)
-            color: Theme.surfaceElevated
-            border.color: Theme.panelBorder
-            border.width: 1
-            radius: Theme.cornerRadiusSmall
-        }
-    }
-
     component MenuBarItem: MenuItem {
         id: mItem
         implicitHeight: visible ? Math.round(26 * Theme.uiScale) : 0
@@ -132,6 +114,26 @@ RowLayout {
         background: Rectangle {
             implicitHeight: Math.round(26 * Theme.uiScale)
             color: mItem.highlighted ? Theme.selection : "transparent"
+            radius: Theme.cornerRadiusSmall
+        }
+    }
+
+    component MenuBarPopup: Menu {
+        id: menuRoot
+        topPadding: Math.round(4 * Theme.uiScale)
+        bottomPadding: Math.round(4 * Theme.uiScale)
+        leftPadding: Math.round(4 * Theme.uiScale)
+        rightPadding: Math.round(4 * Theme.uiScale)
+
+        delegate: Component {
+            MenuBarItem {}
+        }
+
+        background: Rectangle {
+            implicitWidth: Math.round(250 * Theme.uiScale)
+            color: Theme.surfaceElevated
+            border.color: Theme.panelBorder
+            border.width: 1
             radius: Theme.cornerRadiusSmall
         }
     }

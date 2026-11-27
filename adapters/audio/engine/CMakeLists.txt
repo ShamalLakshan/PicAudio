@@ -143,6 +143,10 @@ endif()
 
 qt_add_library(picaudio_engine STATIC ${ENGINE_SOURCES})
 
+target_compile_definitions(picaudio_engine PUBLIC
+    PFFFT_STATIC_DEFINE
+)
+
 target_include_directories(picaudio_engine PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/include
