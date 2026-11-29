@@ -137,8 +137,6 @@ jobs:
   build-windows-release:
     name: Windows Release (x64)
     runs-on: windows-latest
-    env:
-      VCPKG_DEFAULT_BINARY_CACHE: ${{ runner.temp }}\vcpkg-archives
 
     steps:
       - name: Checkout repository
@@ -168,13 +166,15 @@ jobs:
       - name: Cache vcpkg binary archives
         uses: actions/cache@v4
         with:
-          path: ${{ runner.temp }}\vcpkg-archives
+          path: ${{ runner.temp }}/vcpkg-archives
           key: vcpkg-x64-windows-${{ hashFiles('.github/workflows/portable-windows.yml', '.github/workflows/release.yml') }}
           restore-keys: |
             vcpkg-x64-windows-
 
       - name: Install vcpkg dependencies
         shell: pwsh
+        env:
+          VCPKG_DEFAULT_BINARY_CACHE: ${{ runner.temp }}\vcpkg-archives
         run: |
           New-Item -ItemType Directory -Force -Path "$env:VCPKG_DEFAULT_BINARY_CACHE" | Out-Null
           vcpkg install sqlite3:x64-windows taglib:x64-windows ffmpeg:x64-windows icu:x64-windows libarchive:x64-windows
@@ -208,9 +208,23 @@ jobs:
       - name: Smoke test standalone Windows package
         shell: pwsh
         run: |
-          $env:QT_QPA_PLATFORM = "offscreen"
+          $SmokeDir = Join-Path $env:RUNNER_TEMP "PicAudio-smoke"
+          if (Test-Path $SmokeDir) { Remove-Item -Recurse -Force $SmokeDir }
+          Copy-Item -Path "build\portable-stage" -Destination $SmokeDir -Recurse -Force
+          $QtPluginsDir = $null
+          if (Get-Command qmake -ErrorAction SilentlyContinue) {
+              $QtPluginsDir = (& qmake -query QT_INSTALL_PLUGINS 2>$null)
+          } elseif ($env:Qt6_DIR) {
+              $QtPluginsDir = Join-Path $env:Qt6_DIR "plugins"
+          }
+          if ($QtPluginsDir -and (Test-Path (Join-Path $QtPluginsDir "platforms\qoffscreen.dll"))) {
+              New-Item -ItemType Directory -Path (Join-Path $SmokeDir "platforms") -Force | Out-Null
+              Copy-Item (Join-Path $QtPluginsDir "platforms\qoffscreen.dll") -Destination (Join-Path $SmokeDir "platforms") -Force
+              $env:QT_QPA_PLATFORM = "offscreen"
+          }
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
-          $proc = Start-Process -FilePath "build\portable-stage\PicAudio.exe" -ArgumentList "--check-qml" -Wait -PassThru -NoNewWindow
+          $proc = Start-Process -FilePath (Join-Path $SmokeDir "PicAudio.exe") -ArgumentList "--check-qml" -Wait -PassThru -NoNewWindow
+          Remove-Item -Recurse -Force $SmokeDir -ErrorAction SilentlyContinue
           if ($proc.ExitCode -ne 0) {
               throw "Standalone Windows smoke test failed with exit code $($proc.ExitCode)"
           }
