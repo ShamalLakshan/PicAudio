@@ -16,15 +16,23 @@ set_target_properties(lyrics_scrobbler PROPERTIES
     PREFIX ""
     OUTPUT_NAME "lyrics_scrobbler"
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/plugins/lyrics_scrobbler"
+    LIBRARY_OUTPUT_DIRECTORY_DEBUG "${CMAKE_BINARY_DIR}/plugins/lyrics_scrobbler"
+    LIBRARY_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/plugins/lyrics_scrobbler"
+    LIBRARY_OUTPUT_DIRECTORY_RELWITHDEBINFO "${CMAKE_BINARY_DIR}/plugins/lyrics_scrobbler"
+    LIBRARY_OUTPUT_DIRECTORY_MINSIZEREL "${CMAKE_BINARY_DIR}/plugins/lyrics_scrobbler"
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/plugins/lyrics_scrobbler"
+    RUNTIME_OUTPUT_DIRECTORY_DEBUG "${CMAKE_BINARY_DIR}/plugins/lyrics_scrobbler"
+    RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/plugins/lyrics_scrobbler"
+    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO "${CMAKE_BINARY_DIR}/plugins/lyrics_scrobbler"
+    RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL "${CMAKE_BINARY_DIR}/plugins/lyrics_scrobbler"
 )
 
 # Copy plugin.json into output plugin folder
 add_custom_command(TARGET lyrics_scrobbler POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/plugins/lyrics_scrobbler"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:lyrics_scrobbler>"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${CMAKE_CURRENT_SOURCE_DIR}/plugin.json"
-        "${CMAKE_BINARY_DIR}/plugins/lyrics_scrobbler/plugin.json"
+        "$<TARGET_FILE_DIR:lyrics_scrobbler>/plugin.json"
 )
 
 install(TARGETS lyrics_scrobbler

@@ -136,7 +136,9 @@ int main(int argc, char *argv[]) {
   pluginManager.initialize(
       {appDataDir + "/plugins",
        QCoreApplication::applicationDirPath() + "/plugins",
-       QCoreApplication::applicationDirPath() + "/../plugins"});
+       QCoreApplication::applicationDirPath() + "/../plugins",
+       QCoreApplication::applicationDirPath() + "/../lib/picaudio/plugins",
+       QCoreApplication::applicationDirPath() + "/../lib64/picaudio/plugins"});
   pluginManager.scanAndLoadPlugins();
   bridge.setPluginManager(&pluginManager);
 

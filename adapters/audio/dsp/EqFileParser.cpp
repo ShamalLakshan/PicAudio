@@ -1,6 +1,7 @@
 #include "EqFileParser.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <filesystem>

@@ -246,13 +246,16 @@ if command -v patchelf &>/dev/null || [ -f "${TOOLS_DIR}/patchelf" ]; then
     done
 fi
 
-# Bundle Wayland shell and platform integrations
+# Bundle Wayland shell and platform integrations without overwriting linuxdeploy-patched binaries
 echo "--> Bundling Wayland shell and graphics integrations..."
 mkdir -p "${APP_DIR}/usr/plugins/platforms"
 if [ -n "${PLATFORMS_DIR}" ]; then
     for p in "${PLATFORMS_DIR}"/libqwayland*.so; do
         if [ -f "$p" ]; then
-            cp -f "$p" "${APP_DIR}/usr/plugins/platforms/"
+            dest="${APP_DIR}/usr/plugins/platforms/$(basename "$p")"
+            if [ ! -f "$dest" ]; then
+                cp "$p" "$dest"
+            fi
         fi
     done
 fi
@@ -260,7 +263,19 @@ fi
 if [ -n "${QT_ORIG_PLUGINS:-}" ] && [ -d "${QT_ORIG_PLUGINS}" ]; then
     for w in "${QT_ORIG_PLUGINS}"/wayland-*; do
         if [ -d "$w" ]; then
-            cp -rf "$w" "${APP_DIR}/usr/plugins/"
+            cp -rn "$w" "${APP_DIR}/usr/plugins/"
+        fi
+    done
+fi
+
+if command -v patchelf &>/dev/null || [ -f "${TOOLS_DIR}/patchelf" ]; then
+    PATCHELF_CMD="$(command -v patchelf || echo "${TOOLS_DIR}/patchelf")"
+    for p in "${APP_DIR}/usr/plugins"/platforms/libqwayland*.so "${APP_DIR}/usr/plugins"/wayland-*/*.so; do
+        if [ -f "$p" ] && [ ! -L "$p" ]; then
+            current_rpath="$("${PATCHELF_CMD}" --print-rpath "$p" 2>/dev/null || true)"
+            if [[ "${current_rpath}" != *'$ORIGIN'* ]]; then
+                "${PATCHELF_CMD}" --set-rpath '$ORIGIN/../../lib:$ORIGIN/../..' "$p" 2>/dev/null || true
+            fi
         fi
     done
 fi
@@ -315,9 +330,6 @@ STANDARD_APPIMAGE="${OUTPUT_DIR}/PicAudio-${ARCH}.AppImage"
 
 ARCH="${ARCH}" "${TOOLS_DIR}/appimagetool-prefix/AppRun" -u "${UPINFO}" "${APP_DIR}" "${FINAL_APPIMAGE}"
 cp -f "${FINAL_APPIMAGE}" "${STANDARD_APPIMAGE}"
-if [ -f "${FINAL_APPIMAGE}.zsync" ]; then
-    cp -f "${FINAL_APPIMAGE}.zsync" "${STANDARD_APPIMAGE}.zsync"
-fi
 
 # Generate SHA256 checksums
 (

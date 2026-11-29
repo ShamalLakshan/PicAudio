@@ -127,12 +127,15 @@ TEST_F(QmlComponentValidationTest, MainQmlLoadsWithoutError) {
 
 TEST_F(QmlComponentValidationTest, DialogComponentsInstantiateWithoutError) {
   const std::vector<QString> dialogFiles = {
-      "ChannelMatrixDialog.qml", "PreferencesDialog.qml",
-      "ShortcutsDialog.qml",     "DiagnosticsDialog.qml",
-      "AboutDialog.qml",         "SleepTimerDialog.qml",
-      "NewPlaylistDialog.qml",   "RenamePlaylistDialog.qml",
-      "DeleteConfirmDialog.qml", "OpenUrlDialog.qml",
-      "TagEditorDialog.qml"};
+      "AboutDialog.qml",          "ArrangePanelsDialog.qml",
+      "ChannelMatrixDialog.qml",  "ConfirmDropDialog.qml",
+      "DeleteConfirmDialog.qml",  "DiagnosticsDialog.qml",
+      "LibraryHealthDialog.qml",  "NewPlaylistDialog.qml",
+      "OpenUrlDialog.qml",        "PreferencesDialog.qml",
+      "RenamePlaylistDialog.qml", "ShortcutsDialog.qml",
+      "SleepTimerDialog.qml",     "SmartPlaylistRuleDialog.qml",
+      "TagEditorDialog.qml",      "ViewConfigDialog.qml",
+      "VisualizerDialog.qml"};
 
   for (const auto &file : dialogFiles) {
     QString qrcPath = "qrc:/PlayerUI/ui_qt/qml/dialogs/" + file;
@@ -157,14 +160,42 @@ TEST_F(QmlComponentValidationTest, DialogComponentsInstantiateWithoutError) {
 
 TEST_F(QmlComponentValidationTest, ViewsAndComponentsInstantiateWithoutError) {
   const std::vector<QString> componentPaths = {
-      "components/EqualizerOverlay.qml", "components/StyledComboBox.qml",
-      "components/StyledSlider.qml",     "components/StyledCheckBox.qml",
-      "components/ToastBanner.qml",      "components/MovableHeaderArea.qml",
-      "components/ResizeGrip.qml",       "player/MiniPlayer.qml",
-      "player/PlayerDeck.qml",           "navigation/LeftSidebar.qml",
-      "views/NowPlayingView.qml",        "views/QueueView.qml",
-      "views/TrackTableView.qml",        "views/AlbumGridView.qml",
-      "views/AlbumDetailView.qml",       "views/HistoryView.qml"};
+      "VectorIcon.qml",
+      "components/Badge.qml",
+      "components/ContextMenu.qml",
+      "components/EqualizerOverlay.qml",
+      "components/FloatingWindow.qml",
+      "components/JumpBar.qml",
+      "components/MovableHeaderArea.qml",
+      "components/ResizeGrip.qml",
+      "components/StyledCheckBox.qml",
+      "components/StyledComboBox.qml",
+      "components/StyledSlider.qml",
+      "components/ToastBanner.qml",
+      "components/WaveVisualizer.qml",
+      "inspector/RightInspectorPanel.qml",
+      "menubar/AppMenuBar.qml",
+      "navigation/LeftSidebar.qml",
+      "navigation/TabsBar.qml",
+      "player/MiniPlayer.qml",
+      "player/PlayerDeck.qml",
+      "statusbar/StatusBar.qml",
+      "toolbar/TopToolbar.qml",
+      "views/AlbumAndTracksView.qml",
+      "views/AlbumCoversGridView.qml",
+      "views/AlbumDetailView.qml",
+      "views/AlbumGridView.qml",
+      "views/ArtistsGridView.qml",
+      "views/ColumnBrowserView.qml",
+      "views/HistoryView.qml",
+      "views/JukeboxView.qml",
+      "views/LibraryExplorerView.qml",
+      "views/MainWorkspaceHost.qml",
+      "views/NowPlayingView.qml",
+      "views/QueueView.qml",
+      "views/ThumbnailBrowserView.qml",
+      "views/TrackTableView.qml",
+      "views/ViewSubToolbar.qml"};
 
   for (const auto &relPath : componentPaths) {
     QString qrcPath = "qrc:/PlayerUI/ui_qt/qml/" + relPath;

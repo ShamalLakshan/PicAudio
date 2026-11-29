@@ -8,9 +8,12 @@
 #include <vector>
 
 #if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #include <audioclient.h>
 #include <mmdeviceapi.h>
-#include <windows.h>
 #include <wrl/client.h>
 #endif
 

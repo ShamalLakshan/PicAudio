@@ -1,7 +1,7 @@
 find_package(Qt6 REQUIRED COMPONENTS Core Network Concurrent Multimedia)
 
-pkg_check_modules(FFMPEG REQUIRED libavcodec libavformat libswresample libavutil)
-pkg_check_modules(ICU REQUIRED icu-i18n icu-uc)
+pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET libavcodec libavformat libswresample libavutil)
+pkg_check_modules(ICU REQUIRED IMPORTED_TARGET icu-i18n icu-uc)
 
 set(ENGINE_SOURCES
     audioanalysisbus.cpp
@@ -186,9 +186,9 @@ target_link_libraries(picaudio_engine PUBLIC
     Qt6::Network
     Qt6::Concurrent
     Qt6::Multimedia
-    ${FFMPEG_LIBRARIES}
+    PkgConfig::FFMPEG
     ${TAGLIB_LIBRARIES}
-    ${ICU_LIBRARIES}
+    PkgConfig::ICU
     $<$<BOOL:${ALSA_FOUND}>:${ALSA_LIBRARIES}>
     $<$<BOOL:${PIPEWIRE_FOUND}>:${PIPEWIRE_LIBRARIES}>
 )

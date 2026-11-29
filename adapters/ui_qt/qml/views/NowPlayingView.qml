@@ -813,7 +813,7 @@ Item {
                         Text {
                             Layout.alignment: Qt.AlignHCenter
                             text: qsTr("Queue is Empty")
-                            font.pixelSize: Theme.fontSizeMedium
+                            font.pixelSize: Theme.fontSizeBase
                             font.bold: true
                             color: Theme.textSecondary
                         }
@@ -908,7 +908,7 @@ Item {
                         Text {
                             Layout.alignment: Qt.AlignHCenter
                             text: qsTr("No Synchronized Lyrics")
-                            font.pixelSize: Theme.fontSizeMedium
+                            font.pixelSize: Theme.fontSizeBase
                             font.bold: true
                             color: Theme.textSecondary
                         }

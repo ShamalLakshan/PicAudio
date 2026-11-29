@@ -193,7 +193,7 @@ Item {
                 visible: !artistsGridRoot.inDrilldown && artistsGridRoot.filteredArtists.length === 0
                 text: qsTr("No artists found in library.")
                 color: Theme.textMuted
-                font.pixelSize: Theme.fontSizeMedium
+                font.pixelSize: Theme.fontSizeBase
             }
 
             // Drilldown View (when an artist is clicked)
