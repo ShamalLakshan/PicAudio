@@ -39,6 +39,7 @@ jobs:
             libavutil-dev \
             libarchive-dev \
             libicu-dev \
+            xvfb \
             zsync \
             qt6-base-dev \
             qt6-base-dev-tools \
@@ -86,7 +87,7 @@ jobs:
         run: |
           APPIMAGE_FILE="$(find dist -maxdepth 1 -name 'PicAudio-*-x86_64.AppImage' ! -name '*.zsync' ! -name '*.sha256' | head -n1)"
           test -n "${APPIMAGE_FILE}" && test -x "${APPIMAGE_FILE}"
-          "${APPIMAGE_FILE}" --check-qml
+          QT_QPA_PLATFORM=xcb LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a "${APPIMAGE_FILE}" --check-qml
 
       - name: Upload Linux AppImage
         uses: actions/upload-artifact@v4

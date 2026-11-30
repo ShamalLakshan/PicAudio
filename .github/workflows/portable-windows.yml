@@ -84,6 +84,7 @@ jobs:
               $env:QT_QPA_PLATFORM = "offscreen"
           }
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          Remove-Item Env:QT_PLUGIN_PATH, Env:QML2_IMPORT_PATH -ErrorAction SilentlyContinue
           $proc = Start-Process -FilePath (Join-Path $SmokeDir "PicAudio.exe") -ArgumentList "--check-qml" -Wait -PassThru -NoNewWindow
           Remove-Item -Recurse -Force $SmokeDir -ErrorAction SilentlyContinue
           if ($proc.ExitCode -ne 0) {

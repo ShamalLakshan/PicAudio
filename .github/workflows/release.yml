@@ -65,6 +65,7 @@ jobs:
             libavutil-dev \
             libarchive-dev \
             libicu-dev \
+            xvfb \
             zsync \
             qt6-base-dev \
             qt6-base-dev-tools \
@@ -119,7 +120,7 @@ jobs:
         run: |
           APPIMAGE_FILE="$(find dist -maxdepth 1 -name 'PicAudio-*-x86_64.AppImage' ! -name '*.zsync' ! -name '*.sha256' | head -n1)"
           test -n "${APPIMAGE_FILE}" && test -x "${APPIMAGE_FILE}"
-          "${APPIMAGE_FILE}" --check-qml
+          QT_QPA_PLATFORM=xcb LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a "${APPIMAGE_FILE}" --check-qml
 
       - name: Upload Linux Release Artifacts
         uses: actions/upload-artifact@v4
@@ -223,6 +224,7 @@ jobs:
               $env:QT_QPA_PLATFORM = "offscreen"
           }
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          Remove-Item Env:QT_PLUGIN_PATH, Env:QML2_IMPORT_PATH -ErrorAction SilentlyContinue
           $proc = Start-Process -FilePath (Join-Path $SmokeDir "PicAudio.exe") -ArgumentList "--check-qml" -Wait -PassThru -NoNewWindow
           Remove-Item -Recurse -Force $SmokeDir -ErrorAction SilentlyContinue
           if ($proc.ExitCode -ne 0) {

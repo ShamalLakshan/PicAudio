@@ -130,6 +130,15 @@ if ($LASTEXITCODE -ne 0) {
     Write-Error "windeployqt failed with exit code $LASTEXITCODE"
 }
 
+# Ensure Qt resolves local plugins and QML modules relative to PicAudio.exe
+@"
+[Paths]
+Prefix = .
+Plugins = .
+QmlImports = qml
+Qml2Imports = qml
+"@ | Set-Content -Path (Join-Path $StagePath "qt.conf") -Encoding ASCII
+
 # 3. Copy themes
 Write-Host "--> Bundling themes..."
 $ThemesDir = Join-Path $RepoRoot "themes"
