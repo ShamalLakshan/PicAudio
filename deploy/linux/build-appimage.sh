@@ -58,7 +58,7 @@ cmake -B "${BUILD_DIR}" -S "${REPO_ROOT}" \
     -DCMAKE_INSTALL_PREFIX=/usr \
     -DBUILD_TESTING=OFF
 
-cmake --build "${BUILD_DIR}" --parallel
+cmake --build "${BUILD_DIR}" --parallel "$(nproc 2>/dev/null || echo 4)"
 
 # 2. Stage files into AppDir
 echo "--> Staging files into AppDir..."

@@ -95,13 +95,13 @@ jobs:
       - name: Compile and install GoogleTest
         run: |
           sudo cmake -B /tmp/gtest-build -S /usr/src/googletest
-          sudo cmake --build /tmp/gtest-build --parallel
+          sudo cmake --build /tmp/gtest-build --parallel "$(nproc)"
           sudo cmake --install /tmp/gtest-build
 
       - name: Build unit tests and run verification
         run: |
           cmake -B build-test -S . -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
-          cmake --build build-test --parallel
+          cmake --build build-test --parallel "$(nproc)"
           ctest --test-dir build-test --output-on-failure
 
       - name: Package AppImage with .zsync delta metadata
