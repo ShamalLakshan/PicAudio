@@ -337,23 +337,19 @@ UPINFO="gh-releases-zsync|${UPDATE_REPO%/*}|${UPDATE_REPO#*/}|${UPDATE_CHANNEL}|
 export UPINFO
 
 FINAL_APPIMAGE="${OUTPUT_DIR}/PicAudio-${VERSION}-${ARCH}.AppImage"
-STANDARD_APPIMAGE="${OUTPUT_DIR}/PicAudio-${ARCH}.AppImage"
+FINAL_BASENAME="$(basename "${FINAL_APPIMAGE}")"
 
-ARCH="${ARCH}" "${TOOLS_DIR}/appimagetool-prefix/AppRun" -u "${UPINFO}" "${APP_DIR}" "${FINAL_APPIMAGE}"
-cp -f "${FINAL_APPIMAGE}" "${STANDARD_APPIMAGE}"
-
-# Generate SHA256 checksums
 (
     cd "${OUTPUT_DIR}"
-    sha256sum "$(basename "${FINAL_APPIMAGE}")" > "$(basename "${FINAL_APPIMAGE}").sha256"
-    sha256sum "$(basename "${STANDARD_APPIMAGE}")" > "$(basename "${STANDARD_APPIMAGE}").sha256"
+    rm -f "${FINAL_BASENAME}" "${FINAL_BASENAME}.zsync" "${FINAL_BASENAME}.sha256"
+    ARCH="${ARCH}" "${TOOLS_DIR}/appimagetool-prefix/AppRun" -u "${UPINFO}" "${APP_DIR}" "${FINAL_BASENAME}"
+    sha256sum "${FINAL_BASENAME}" > "${FINAL_BASENAME}.sha256"
 )
 
 if [ -f "${FINAL_APPIMAGE}" ]; then
     echo "=== AppImage created successfully! ==="
-    echo "Versioned AppImage: ${FINAL_APPIMAGE}"
-    echo "Standard AppImage:  ${STANDARD_APPIMAGE}"
-    ls -lh "${OUTPUT_DIR}"/PicAudio-*.AppImage*
+    echo "AppImage: ${FINAL_APPIMAGE}"
+    ls -lh "${OUTPUT_DIR}/${FINAL_BASENAME}"*
 else
     echo "ERROR: PicAudio AppImage was not generated in ${OUTPUT_DIR}" >&2
     exit 1

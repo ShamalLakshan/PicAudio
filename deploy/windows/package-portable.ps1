@@ -155,7 +155,7 @@ if (Test-Path $BuiltPluginsDir) {
     Get-ChildItem -Path $BuiltPluginsDir -Directory | ForEach-Object {
         $TargetPluginDir = Join-Path $StagePlugins $_.Name
         New-Item -ItemType Directory -Path $TargetPluginDir -Force | Out-Null
-        Get-ChildItem -Path $_.FullName -Include "*.dll", "plugin.json" -File -Recurse:$false | ForEach-Object {
+        Get-ChildItem -Path $_.FullName -File | Where-Object { $_.Extension -eq ".dll" -or $_.Name -eq "plugin.json" } | ForEach-Object {
             Copy-Item $_.FullName -Destination $TargetPluginDir -Force
         }
     }
@@ -176,17 +176,14 @@ if (Test-Path "$PSScriptRoot\PicAudio.ico") {
     Copy-Item "$PSScriptRoot\PicAudio.ico" -Destination $StagePath -Force
 }
 
-# 6. Create versioned and standard portable ZIP archives
+# 6. Create portable ZIP archive
 $VersionedZip = Join-Path $OutputPath "PicAudio-$Version-windows-$Arch-portable.zip"
-$StandardZip = Join-Path $OutputPath "PicAudio-windows-$Arch-portable.zip"
 
 Write-Host "--> Compressing to $VersionedZip..."
 Compress-Archive -Path "$StagePath\*" -DestinationPath $VersionedZip -Force
-Copy-Item -Path $VersionedZip -Destination $StandardZip -Force
 
 Write-Host "=== Windows Portable ZIP created successfully! ===" -ForegroundColor Green
-Write-Host "Versioned File: $VersionedZip"
-Write-Host "Standard File:  $StandardZip"
+Write-Host "Portable ZIP: $VersionedZip"
 
 # 7. Build NSIS Setup Installer if makensis is available
 $MakensisCmd = $null
@@ -200,7 +197,6 @@ if (Get-Command makensis -ErrorAction SilentlyContinue) {
 
 if ($MakensisCmd -and (Test-Path "$PSScriptRoot\installer.nsi")) {
     $VersionedSetup = Join-Path $OutputPath "PicAudio-$Version-windows-$Arch-setup.exe"
-    $StandardSetup = Join-Path $OutputPath "PicAudio-windows-$Arch-setup.exe"
     Write-Host "--> Building NSIS Setup Installer: $VersionedSetup..."
 
     & $MakensisCmd "/DVERSION=$Version" "/DARCH=$Arch" "/DINPUTDIR=$StagePath" "/DOUTPUTFILE=$VersionedSetup" "$PSScriptRoot\installer.nsi"
@@ -208,10 +204,8 @@ if ($MakensisCmd -and (Test-Path "$PSScriptRoot\installer.nsi")) {
         Write-Error "makensis failed with exit code $LASTEXITCODE"
     }
     if (Test-Path $VersionedSetup) {
-        Copy-Item -Path $VersionedSetup -Destination $StandardSetup -Force
         Write-Host "=== Windows Setup Installer created successfully! ===" -ForegroundColor Green
-        Write-Host "Versioned Setup: $VersionedSetup"
-        Write-Host "Standard Setup:  $StandardSetup"
+        Write-Host "Setup Installer: $VersionedSetup"
     }
 }
 
@@ -234,7 +228,7 @@ if ($7z) {
 
 # 9. Generate SHA256 checksums for all release packages in OutputPath
 Write-Host "--> Generating SHA256 checksums..."
-Get-ChildItem -Path $OutputPath -Include "PicAudio*.zip", "PicAudio*.exe" -File | ForEach-Object {
+Get-ChildItem -Path $OutputPath -File | Where-Object { $_.Name -like "PicAudio*" -and $_.Extension -in @(".zip", ".exe") } | ForEach-Object {
     $Hash = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLower()
     $ShaFile = "$($_.FullName).sha256"
     "$Hash  $($_.Name)" | Set-Content -Path $ShaFile -Encoding ASCII
