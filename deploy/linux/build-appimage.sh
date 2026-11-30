@@ -58,23 +58,25 @@ cmake -B "${BUILD_DIR}" -S "${REPO_ROOT}" \
     -DCMAKE_INSTALL_PREFIX=/usr \
     -DBUILD_TESTING=OFF
 
-cmake --build "${BUILD_DIR}" --parallel
+cmake --build "${BUILD_DIR}" --parallel "$(nproc 2>/dev/null || echo 4)"
 
 # 2. Stage files into AppDir
 echo "--> Staging files into AppDir..."
 DESTDIR="${APP_DIR}" cmake --install "${BUILD_DIR}"
 
-# Ensure desktop file and icon are in place
+# Ensure desktop file and icons are in place
 mkdir -p "${APP_DIR}/usr/share/applications"
 mkdir -p "${APP_DIR}/usr/share/icons/hicolor/scalable/apps"
+mkdir -p "${APP_DIR}/usr/share/icons/hicolor/256x256/apps"
 
 cp "${SCRIPT_DIR}/picaudio.desktop" "${APP_DIR}/usr/share/applications/picaudio.desktop"
 cp "${SCRIPT_DIR}/icons/picaudio.svg" "${APP_DIR}/usr/share/icons/hicolor/scalable/apps/picaudio.svg"
+cp "${SCRIPT_DIR}/icons/picaudio-256x256.png" "${APP_DIR}/usr/share/icons/hicolor/256x256/apps/picaudio.png"
 
-# AppImage root links
+# AppImage root links (.DirIcon must be PNG for desktop thumbnailers and appimagetool)
 cp "${SCRIPT_DIR}/picaudio.desktop" "${APP_DIR}/picaudio.desktop"
 cp "${SCRIPT_DIR}/icons/picaudio.svg" "${APP_DIR}/picaudio.svg"
-cp "${SCRIPT_DIR}/icons/picaudio.svg" "${APP_DIR}/.DirIcon"
+cp "${SCRIPT_DIR}/icons/picaudio-256x256.png" "${APP_DIR}/.DirIcon"
 
 # 3. Fetch linuxdeploy and Qt plugin if not present
 echo "--> Setting up linuxdeploy..."
@@ -246,13 +248,16 @@ if command -v patchelf &>/dev/null || [ -f "${TOOLS_DIR}/patchelf" ]; then
     done
 fi
 
-# Bundle Wayland shell and platform integrations
+# Bundle Wayland shell and platform integrations without overwriting linuxdeploy-patched binaries
 echo "--> Bundling Wayland shell and graphics integrations..."
 mkdir -p "${APP_DIR}/usr/plugins/platforms"
 if [ -n "${PLATFORMS_DIR}" ]; then
     for p in "${PLATFORMS_DIR}"/libqwayland*.so; do
         if [ -f "$p" ]; then
-            cp -f "$p" "${APP_DIR}/usr/plugins/platforms/"
+            dest="${APP_DIR}/usr/plugins/platforms/$(basename "$p")"
+            if [ ! -f "$dest" ]; then
+                cp "$p" "$dest"
+            fi
         fi
     done
 fi
@@ -260,7 +265,26 @@ fi
 if [ -n "${QT_ORIG_PLUGINS:-}" ] && [ -d "${QT_ORIG_PLUGINS}" ]; then
     for w in "${QT_ORIG_PLUGINS}"/wayland-*; do
         if [ -d "$w" ]; then
-            cp -rf "$w" "${APP_DIR}/usr/plugins/"
+            dest_dir="${APP_DIR}/usr/plugins/$(basename "$w")"
+            mkdir -p "${dest_dir}"
+            for so in "$w"/*.so; do
+                if [ -f "$so" ]; then
+                    dest_so="${dest_dir}/$(basename "$so")"
+                    [ -f "${dest_so}" ] || cp "$so" "${dest_so}"
+                fi
+            done
+        fi
+    done
+fi
+
+if command -v patchelf &>/dev/null || [ -f "${TOOLS_DIR}/patchelf" ]; then
+    PATCHELF_CMD="$(command -v patchelf || echo "${TOOLS_DIR}/patchelf")"
+    for p in "${APP_DIR}/usr/plugins"/platforms/libqwayland*.so "${APP_DIR}/usr/plugins"/wayland-*/*.so; do
+        if [ -f "$p" ] && [ ! -L "$p" ]; then
+            current_rpath="$("${PATCHELF_CMD}" --print-rpath "$p" 2>/dev/null || true)"
+            if [[ "${current_rpath}" != *'$ORIGIN'* ]]; then
+                "${PATCHELF_CMD}" --set-rpath '$ORIGIN/../../lib:$ORIGIN/../..' "$p" 2>/dev/null || true
+            fi
         fi
     done
 fi
@@ -303,6 +327,8 @@ chmod +x "${APP_DIR}/AppRun"
 
 # 7. Generate final AppImage using appimagetool with .zsync delta update metadata
 echo "--> Packaging final AppImage with appimagetool..."
+rm -f "${APP_DIR}/.DirIcon"
+cp -f "${SCRIPT_DIR}/icons/picaudio-256x256.png" "${APP_DIR}/.DirIcon"
 VERSION="${PICAUDIO_VERSION:-$(grep -m1 'project(PicAudio VERSION' "${REPO_ROOT}/CMakeLists.txt" | sed -E 's/.*VERSION[[:space:]]+([0-9.]+).*/\1/')}"
 ARCH="x86_64"
 UPDATE_REPO="${GITHUB_REPOSITORY:-ShamalLakshan/PicAudio}"
@@ -311,26 +337,19 @@ UPINFO="gh-releases-zsync|${UPDATE_REPO%/*}|${UPDATE_REPO#*/}|${UPDATE_CHANNEL}|
 export UPINFO
 
 FINAL_APPIMAGE="${OUTPUT_DIR}/PicAudio-${VERSION}-${ARCH}.AppImage"
-STANDARD_APPIMAGE="${OUTPUT_DIR}/PicAudio-${ARCH}.AppImage"
+FINAL_BASENAME="$(basename "${FINAL_APPIMAGE}")"
 
-ARCH="${ARCH}" "${TOOLS_DIR}/appimagetool-prefix/AppRun" -u "${UPINFO}" "${APP_DIR}" "${FINAL_APPIMAGE}"
-cp -f "${FINAL_APPIMAGE}" "${STANDARD_APPIMAGE}"
-if [ -f "${FINAL_APPIMAGE}.zsync" ]; then
-    cp -f "${FINAL_APPIMAGE}.zsync" "${STANDARD_APPIMAGE}.zsync"
-fi
-
-# Generate SHA256 checksums
 (
     cd "${OUTPUT_DIR}"
-    sha256sum "$(basename "${FINAL_APPIMAGE}")" > "$(basename "${FINAL_APPIMAGE}").sha256"
-    sha256sum "$(basename "${STANDARD_APPIMAGE}")" > "$(basename "${STANDARD_APPIMAGE}").sha256"
+    rm -f "${FINAL_BASENAME}" "${FINAL_BASENAME}.zsync" "${FINAL_BASENAME}.sha256"
+    ARCH="${ARCH}" "${TOOLS_DIR}/appimagetool-prefix/AppRun" -u "${UPINFO}" "${APP_DIR}" "${FINAL_BASENAME}"
+    sha256sum "${FINAL_BASENAME}" > "${FINAL_BASENAME}.sha256"
 )
 
 if [ -f "${FINAL_APPIMAGE}" ]; then
     echo "=== AppImage created successfully! ==="
-    echo "Versioned AppImage: ${FINAL_APPIMAGE}"
-    echo "Standard AppImage:  ${STANDARD_APPIMAGE}"
-    ls -lh "${OUTPUT_DIR}"/PicAudio-*.AppImage*
+    echo "AppImage: ${FINAL_APPIMAGE}"
+    ls -lh "${OUTPUT_DIR}/${FINAL_BASENAME}"*
 else
     echo "ERROR: PicAudio AppImage was not generated in ${OUTPUT_DIR}" >&2
     exit 1

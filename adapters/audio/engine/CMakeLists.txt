@@ -1,7 +1,7 @@
 find_package(Qt6 REQUIRED COMPONENTS Core Network Concurrent Multimedia)
 
-pkg_check_modules(FFMPEG REQUIRED libavcodec libavformat libswresample libavutil)
-pkg_check_modules(ICU REQUIRED icu-i18n icu-uc)
+pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET libavcodec libavformat libswresample libavutil)
+pkg_check_modules(ICU REQUIRED IMPORTED_TARGET icu-i18n icu-uc)
 
 set(ENGINE_SOURCES
     audioanalysisbus.cpp
@@ -104,11 +104,11 @@ set(ENGINE_SOURCES
     playlist/playlisthandler.cpp
     library/libraryutils.cpp
 
-    include/core/coresettings.h
-    include/core/engine/audiooutput.h
-    include/core/engine/enginecontroller.h
-    include/core/engine/enginedefs.h
-    include/core/player/playerdefs.h
+    coresettings.h
+    audiooutput.h
+    enginecontroller.h
+    enginedefs.h
+    player/playerdefs.h
     control/playbackphase.h
 
     pffft/pffft.c
@@ -143,6 +143,10 @@ endif()
 
 qt_add_library(picaudio_engine STATIC ${ENGINE_SOURCES})
 
+target_compile_definitions(picaudio_engine PUBLIC
+    PFFFT_STATIC_DEFINE
+)
+
 target_include_directories(picaudio_engine PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/include
@@ -150,6 +154,7 @@ target_include_directories(picaudio_engine PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/decode
     ${CMAKE_CURRENT_SOURCE_DIR}/dsp
     ${CMAKE_CURRENT_SOURCE_DIR}/output
+    ${CMAKE_CURRENT_SOURCE_DIR}/output/postprocessor
     ${CMAKE_CURRENT_SOURCE_DIR}/pipeline
     ${CMAKE_CURRENT_SOURCE_DIR}/pipeline/mixer
     ${CMAKE_CURRENT_SOURCE_DIR}/outputs
@@ -181,9 +186,9 @@ target_link_libraries(picaudio_engine PUBLIC
     Qt6::Network
     Qt6::Concurrent
     Qt6::Multimedia
-    ${FFMPEG_LIBRARIES}
+    PkgConfig::FFMPEG
     ${TAGLIB_LIBRARIES}
-    ${ICU_LIBRARIES}
+    PkgConfig::ICU
     $<$<BOOL:${ALSA_FOUND}>:${ALSA_LIBRARIES}>
     $<$<BOOL:${PIPEWIRE_FOUND}>:${PIPEWIRE_LIBRARIES}>
 )

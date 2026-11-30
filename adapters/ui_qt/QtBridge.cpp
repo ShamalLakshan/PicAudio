@@ -31,6 +31,7 @@
 #include <QTranslator>
 #include <QUrl>
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <iostream>
 #include <random>

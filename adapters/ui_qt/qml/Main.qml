@@ -115,13 +115,13 @@ ApplicationWindow {
         bridge.activePlaylistName = root.activePlaylistName;
         bridge.savePlaybackSession();
 
-        if (typeof desktopIntegration !== "undefined" && !desktopIntegration.handleWindowCloseRequest()) {
+        if (typeof desktopIntegration !== "undefined" && desktopIntegration && !desktopIntegration.handleWindowCloseRequest()) {
             close.accepted = false;
         }
     }
 
     onVisibilityChanged: {
-        if (root.visibility === Window.Minimized && typeof desktopIntegration !== "undefined") {
+        if (root.visibility === Window.Minimized && typeof desktopIntegration !== "undefined" && desktopIntegration) {
             desktopIntegration.handleWindowMinimizeRequest();
         }
     }

@@ -29,8 +29,8 @@ Item {
 
     width: 20
     height: 20
-    anchors.right: parent.right
-    anchors.bottom: parent.bottom
+    anchors.right: parent ? parent.right : undefined
+    anchors.bottom: parent ? parent.bottom : undefined
     anchors.margins: 2
     z: 1000
 

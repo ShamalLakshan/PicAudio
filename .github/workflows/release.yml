@@ -6,6 +6,11 @@ on:
       - 'v*'
   workflow_dispatch:
     inputs:
+      release_tag:
+        description: 'Release tag to publish (e.g. v0.1.0-beta.2; leave blank for dry-run)'
+        required: false
+        type: string
+        default: ''
       prerelease:
         description: 'Mark this release as a pre-release (e.g. beta)'
         required: true
@@ -59,6 +64,8 @@ jobs:
             libswresample-dev \
             libavutil-dev \
             libarchive-dev \
+            libicu-dev \
+            xvfb \
             zsync \
             qt6-base-dev \
             qt6-base-dev-tools \
@@ -69,10 +76,13 @@ jobs:
             qt6-wayland \
             qt6-wayland-dev \
             qml6-module-qtquick \
+            qml6-module-qtquick-window \
             qml6-module-qtquick-controls \
             qml6-module-qtquick-layouts \
             qml6-module-qtquick-templates \
             qml6-module-qtquick-dialogs \
+            qml6-module-qtqml \
+            qml6-module-qtqml-workerscript \
             qml6-module-qt-labs-platform \
             qml6-module-qtcore \
             libpulse-dev \
@@ -85,19 +95,32 @@ jobs:
       - name: Compile and install GoogleTest
         run: |
           sudo cmake -B /tmp/gtest-build -S /usr/src/googletest
-          sudo cmake --build /tmp/gtest-build --parallel
+          sudo cmake --build /tmp/gtest-build --parallel "$(nproc)"
           sudo cmake --install /tmp/gtest-build
 
       - name: Build unit tests and run verification
         run: |
           cmake -B build-test -S . -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
-          cmake --build build-test --parallel
+          cmake --build build-test --parallel "$(nproc)"
           ctest --test-dir build-test --output-on-failure
 
       - name: Package AppImage with .zsync delta metadata
+        env:
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            export PICAUDIO_VERSION="${GITHUB_REF_NAME#v}"
+          elif [ -n "${INPUT_RELEASE_TAG:-}" ]; then
+            export PICAUDIO_VERSION="${INPUT_RELEASE_TAG#v}"
+          fi
           chmod +x deploy/linux/build-appimage.sh
           ./deploy/linux/build-appimage.sh
+
+      - name: Smoke test generated AppImage
+        run: |
+          APPIMAGE_FILE="$(find dist -maxdepth 1 -name 'PicAudio-*-x86_64.AppImage' ! -name '*.zsync' ! -name '*.sha256' | head -n1)"
+          test -n "${APPIMAGE_FILE}" && test -x "${APPIMAGE_FILE}"
+          QT_QPA_PLATFORM=xcb LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a "${APPIMAGE_FILE}" --check-qml
 
       - name: Upload Linux Release Artifacts
         uses: actions/upload-artifact@v4
@@ -141,8 +164,20 @@ jobs:
         run: |
           choco install nsis -y
 
+      - name: Cache vcpkg binary archives
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/vcpkg-archives
+          key: vcpkg-x64-windows-${{ hashFiles('.github/workflows/portable-windows.yml', '.github/workflows/release.yml') }}
+          restore-keys: |
+            vcpkg-x64-windows-
+
       - name: Install vcpkg dependencies
+        shell: pwsh
+        env:
+          VCPKG_DEFAULT_BINARY_CACHE: ${{ runner.temp }}\vcpkg-archives
         run: |
+          New-Item -ItemType Directory -Force -Path "$env:VCPKG_DEFAULT_BINARY_CACHE" | Out-Null
           vcpkg install sqlite3:x64-windows taglib:x64-windows ffmpeg:x64-windows icu:x64-windows libarchive:x64-windows
 
       - name: Configure CMake
@@ -161,8 +196,40 @@ jobs:
 
       - name: Package Windows Release (Portable ZIP & NSIS Setup)
         shell: pwsh
+        env:
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
+          if ("$env:GITHUB_REF_TYPE" -eq "tag") {
+              $env:PICAUDIO_VERSION = "$env:GITHUB_REF_NAME".TrimStart('v')
+          } elseif ($env:INPUT_RELEASE_TAG) {
+              $env:PICAUDIO_VERSION = "$env:INPUT_RELEASE_TAG".TrimStart('v')
+          }
           deploy/windows/package-portable.ps1 -BuildDir "build" -OutputDir "dist" -Arch "x64"
+
+      - name: Smoke test standalone Windows package
+        shell: pwsh
+        run: |
+          $SmokeDir = Join-Path $env:RUNNER_TEMP "PicAudio-smoke"
+          if (Test-Path $SmokeDir) { Remove-Item -Recurse -Force $SmokeDir }
+          Copy-Item -Path "build\portable-stage" -Destination $SmokeDir -Recurse -Force
+          $QtPluginsDir = $null
+          if (Get-Command qmake -ErrorAction SilentlyContinue) {
+              $QtPluginsDir = (& qmake -query QT_INSTALL_PLUGINS 2>$null)
+          } elseif ($env:Qt6_DIR) {
+              $QtPluginsDir = Join-Path $env:Qt6_DIR "plugins"
+          }
+          if ($QtPluginsDir -and (Test-Path (Join-Path $QtPluginsDir "platforms\qoffscreen.dll"))) {
+              New-Item -ItemType Directory -Path (Join-Path $SmokeDir "platforms") -Force | Out-Null
+              Copy-Item (Join-Path $QtPluginsDir "platforms\qoffscreen.dll") -Destination (Join-Path $SmokeDir "platforms") -Force
+              $env:QT_QPA_PLATFORM = "offscreen"
+          }
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          Remove-Item Env:QT_PLUGIN_PATH, Env:QML2_IMPORT_PATH -ErrorAction SilentlyContinue
+          $proc = Start-Process -FilePath (Join-Path $SmokeDir "PicAudio.exe") -ArgumentList "--check-qml" -Wait -PassThru -NoNewWindow
+          Remove-Item -Recurse -Force $SmokeDir -ErrorAction SilentlyContinue
+          if ($proc.ExitCode -ne 0) {
+              throw "Standalone Windows smoke test failed with exit code $($proc.ExitCode)"
+          }
 
       - name: Upload Windows Release Artifacts
         uses: actions/upload-artifact@v4
@@ -194,7 +261,9 @@ jobs:
           cmake --build build --target package_sdk
           (
             cd build/sdk
-            sha256sum picaudio-sdk-*.zip > picaudio-sdk.zip.sha256
+            for f in picaudio-sdk-*.zip; do
+              sha256sum "$f" > "${f}.sha256"
+            done
           )
 
       - name: Upload SDK Artifacts
@@ -203,7 +272,7 @@ jobs:
           name: PicAudio-Plugin-SDK
           path: |
             build/sdk/picaudio-sdk-*.zip
-            build/sdk/picaudio-sdk.zip.sha256
+            build/sdk/picaudio-sdk-*.zip.sha256
           if-no-files-found: error
 
   # =========================================================================
@@ -212,6 +281,7 @@ jobs:
   publish-release:
     name: Publish Release
     needs: [build-linux-appimage, build-windows-release, build-plugin-sdk]
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
     runs-on: ubuntu-latest
 
     steps:
@@ -233,8 +303,15 @@ jobs:
 
       - name: Extract Release Notes from CHANGELOG
         id: release-notes
+        env:
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
         run: |
-          TAG="${GITHUB_REF_NAME:-}"
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            TAG="${GITHUB_REF_NAME:-}"
+          else
+            TAG="${INPUT_RELEASE_TAG:-}"
+          fi
           VERSION="${TAG#v}"
           NOTES_FILE="/tmp/release_notes.md"
           
@@ -252,16 +329,27 @@ jobs:
             echo "Automated release build for PicAudio." >> "$NOTES_FILE"
           fi
 
+          if [ "${GITHUB_EVENT_NAME:-}" = "workflow_dispatch" ]; then
+            IS_PRERELEASE="${INPUT_PRERELEASE:-true}"
+          elif [[ "$TAG" == v0.* || "$TAG" == *beta* || "$TAG" == *alpha* || "$TAG" == *rc* ]]; then
+            IS_PRERELEASE="true"
+          else
+            IS_PRERELEASE="false"
+          fi
+
           cat "$NOTES_FILE"
+          echo "release_tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
           echo "notes_file=$NOTES_FILE" >> "$GITHUB_OUTPUT"
 
       - name: Publish to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_name }}
-          name: PicAudio ${{ github.ref_name }}
+          tag_name: ${{ steps.release-notes.outputs.release_tag }}
+          target_commitish: ${{ github.sha }}
+          name: PicAudio ${{ steps.release-notes.outputs.release_tag }}
           body_path: ${{ steps.release-notes.outputs.notes_file }}
-          prerelease: ${{ inputs.prerelease || startsWith(github.ref_name, 'v0.') || contains(github.ref_name, 'beta') || contains(github.ref_name, 'alpha') }}
+          prerelease: ${{ steps.release-notes.outputs.is_prerelease == 'true' }}
           draft: ${{ inputs.draft || false }}
           files: |
             dist-release/*

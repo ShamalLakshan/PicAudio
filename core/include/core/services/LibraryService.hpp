@@ -6,6 +6,7 @@
 #include "core/ports/IMusicDatabasePort.hpp"
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 

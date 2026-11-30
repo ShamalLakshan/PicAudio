@@ -125,7 +125,19 @@ if (-not (Get-Command windeployqt -ErrorAction SilentlyContinue)) {
         $WindeployqtCmd = Join-Path $env:Qt6_DIR "bin\windeployqt.exe"
     }
 }
-& $WindeployqtCmd --release --qmldir $QmlDir --compiler-runtime --no-translations --include-plugins qsqlite (Join-Path $StagePath "PicAudio.exe")
+& $WindeployqtCmd --release --qmldir $QmlDir --no-compiler-runtime --no-translations (Join-Path $StagePath "PicAudio.exe")
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "windeployqt failed with exit code $LASTEXITCODE"
+}
+
+# Ensure Qt resolves local plugins and QML modules relative to PicAudio.exe
+@"
+[Paths]
+Prefix = .
+Plugins = .
+QmlImports = qml
+Qml2Imports = qml
+"@ | Set-Content -Path (Join-Path $StagePath "qt.conf") -Encoding ASCII
 
 # 3. Copy themes
 Write-Host "--> Bundling themes..."
@@ -133,6 +145,21 @@ $ThemesDir = Join-Path $RepoRoot "themes"
 $StageThemes = Join-Path $StagePath "themes"
 New-Item -ItemType Directory -Path $StageThemes -Force | Out-Null
 Copy-Item "$ThemesDir\*.json" -Destination $StageThemes -Force
+
+# 3.1 Copy built-in dynamic plugins
+$BuiltPluginsDir = Join-Path $BuildPath "plugins"
+if (Test-Path $BuiltPluginsDir) {
+    Write-Host "--> Bundling built-in plugins..."
+    $StagePlugins = Join-Path $StagePath "plugins"
+    New-Item -ItemType Directory -Path $StagePlugins -Force | Out-Null
+    Get-ChildItem -Path $BuiltPluginsDir -Directory | ForEach-Object {
+        $TargetPluginDir = Join-Path $StagePlugins $_.Name
+        New-Item -ItemType Directory -Path $TargetPluginDir -Force | Out-Null
+        Get-ChildItem -Path $_.FullName -File | Where-Object { $_.Extension -eq ".dll" -or $_.Name -eq "plugin.json" } | ForEach-Object {
+            Copy-Item $_.FullName -Destination $TargetPluginDir -Force
+        }
+    }
+}
 
 # 4. Mark as portable
 New-Item -ItemType File -Path (Join-Path $StagePath "portable.dat") -Force | Out-Null
@@ -149,17 +176,14 @@ if (Test-Path "$PSScriptRoot\PicAudio.ico") {
     Copy-Item "$PSScriptRoot\PicAudio.ico" -Destination $StagePath -Force
 }
 
-# 6. Create versioned and standard portable ZIP archives
+# 6. Create portable ZIP archive
 $VersionedZip = Join-Path $OutputPath "PicAudio-$Version-windows-$Arch-portable.zip"
-$StandardZip = Join-Path $OutputPath "PicAudio-windows-$Arch-portable.zip"
 
 Write-Host "--> Compressing to $VersionedZip..."
 Compress-Archive -Path "$StagePath\*" -DestinationPath $VersionedZip -Force
-Copy-Item -Path $VersionedZip -Destination $StandardZip -Force
 
 Write-Host "=== Windows Portable ZIP created successfully! ===" -ForegroundColor Green
-Write-Host "Versioned File: $VersionedZip"
-Write-Host "Standard File:  $StandardZip"
+Write-Host "Portable ZIP: $VersionedZip"
 
 # 7. Build NSIS Setup Installer if makensis is available
 $MakensisCmd = $null
@@ -173,15 +197,15 @@ if (Get-Command makensis -ErrorAction SilentlyContinue) {
 
 if ($MakensisCmd -and (Test-Path "$PSScriptRoot\installer.nsi")) {
     $VersionedSetup = Join-Path $OutputPath "PicAudio-$Version-windows-$Arch-setup.exe"
-    $StandardSetup = Join-Path $OutputPath "PicAudio-windows-$Arch-setup.exe"
     Write-Host "--> Building NSIS Setup Installer: $VersionedSetup..."
 
     & $MakensisCmd "/DVERSION=$Version" "/DARCH=$Arch" "/DINPUTDIR=$StagePath" "/DOUTPUTFILE=$VersionedSetup" "$PSScriptRoot\installer.nsi"
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "makensis failed with exit code $LASTEXITCODE"
+    }
     if (Test-Path $VersionedSetup) {
-        Copy-Item -Path $VersionedSetup -Destination $StandardSetup -Force
         Write-Host "=== Windows Setup Installer created successfully! ===" -ForegroundColor Green
-        Write-Host "Versioned Setup: $VersionedSetup"
-        Write-Host "Standard Setup:  $StandardSetup"
+        Write-Host "Setup Installer: $VersionedSetup"
     }
 }
 
@@ -197,11 +221,14 @@ if ($7z) {
     $ExeArchive = Join-Path $OutputPath "PicAudio-$Version-windows-$Arch-portable.exe"
     Write-Host "--> Creating self-extracting portable EXE: $ExeArchive..."
     & $7z a -sfx -r "$ExeArchive" "$StagePath\*"
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "7-Zip SFX packaging failed with exit code $LASTEXITCODE"
+    }
 }
 
 # 9. Generate SHA256 checksums for all release packages in OutputPath
 Write-Host "--> Generating SHA256 checksums..."
-Get-ChildItem -Path $OutputPath -Include "PicAudio*.zip", "PicAudio*.exe" -File | ForEach-Object {
+Get-ChildItem -Path $OutputPath -File | Where-Object { $_.Name -like "PicAudio*" -and $_.Extension -in @(".zip", ".exe") } | ForEach-Object {
     $Hash = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLower()
     $ShaFile = "$($_.FullName).sha256"
     "$Hash  $($_.Name)" | Set-Content -Path $ShaFile -Encoding ASCII

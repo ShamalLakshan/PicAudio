@@ -30,6 +30,7 @@
 #include <QJsonObject>
 #include <QStandardPaths>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <iostream>
@@ -365,7 +366,9 @@ bool BitPerfectAudioEngine::load(const std::string &filePath) {
   // Read metadata & audio specs via AudioLoader reader
   if (auto reader = m_impl->audioLoader->loadReaderForTrack(track);
       reader.reader) {
-    reader.reader->readTrack(reader.input.source, track);
+    if (!reader.reader->readTrack(reader.input.source, track)) {
+      std::cerr << "[BitPerfectAudioAdapter] Warning: failed to probe track metadata via AudioLoader.\n";
+    }
   }
 
   m_impl->currentTrack = track;

@@ -6,6 +6,28 @@
 #if defined(_WIN32)
 #include <functiondiscoverykeys_devpkey.h>
 #include <ksmedia.h>
+
+namespace {
+/** @brief Convert a null-terminated UTF-16 string to UTF-8. */
+std::string wideToUtf8(const wchar_t* wstr) {
+  if (!wstr || !*wstr) {
+    return {};
+  }
+  const int requiredBytes =
+      WideCharToMultiByte(CP_UTF8, 0, wstr, -1, nullptr, 0, nullptr, nullptr);
+  if (requiredBytes <= 1) {
+    return {};
+  }
+  std::string result(static_cast<size_t>(requiredBytes), '\0');
+  const int written = WideCharToMultiByte(
+      CP_UTF8, 0, wstr, -1, result.data(), requiredBytes, nullptr, nullptr);
+  if (written <= 1) {
+    return {};
+  }
+  result.resize(static_cast<size_t>(written - 1));
+  return result;
+}
+} // namespace
 #endif
 
 namespace adapters {
@@ -91,9 +113,9 @@ bool WasapiAudioSink::open(const AudioSinkConfig &config) {
   } else if (ch == 2) {
     wfe.dwChannelMask = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT;
   } else if (ch == 6) {
-    wfe.dwChannelMask = SPEAKER_5POINT1;
+    wfe.dwChannelMask = KSAUDIO_SPEAKER_5POINT1;
   } else if (ch == 8) {
-    wfe.dwChannelMask = SPEAKER_7POINT1_SURROUND;
+    wfe.dwChannelMask = KSAUDIO_SPEAKER_7POINT1_SURROUND;
   } else {
     wfe.dwChannelMask = 0;
   }
@@ -333,8 +355,8 @@ std::vector<AudioDeviceInfo> WasapiAudioSink::enumerateDevices() {
     dev->GetId(&strId);
     std::string idStr;
     if (strId) {
-      std::wstring wid(strId);
-      idStr = std::string(wid.begin(), wid.end());
+      idStr = wideToUtf8(strId);
+      CoTaskMemFree(strId);
     }
 
     std::string nameStr = "Audio Device";
@@ -344,8 +366,7 @@ std::vector<AudioDeviceInfo> WasapiAudioSink::enumerateDevices() {
       PropVariantInit(&pv);
       if (SUCCEEDED(props->GetValue(PKEY_Device_FriendlyName, &pv))) {
         if (pv.vt == VT_LPWSTR && pv.pwszVal) {
-          std::wstring wname(pv.pwszVal);
-          nameStr = std::string(wname.begin(), wname.end());
+          nameStr = wideToUtf8(pv.pwszVal);
         }
       }
       PropVariantClear(&pv);

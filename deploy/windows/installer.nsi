@@ -62,8 +62,8 @@ Section "MainSection" SEC01
   SetOutPath "$INSTDIR"
   SetOverwrite try
 
-  ; Copy all files from staging directory (excluding portable marker)
-  File /r /x "portable.dat" "${INPUTDIR}\*.*"
+  ; Copy all files from staging directory (excluding portable marker and portable data directory)
+  File /r /x "portable.dat" /x "data" "${INPUTDIR}\*.*"
 
   ; Create Start Menu Shortcuts
   CreateDirectory "$SMPROGRAMS\PicAudio"
