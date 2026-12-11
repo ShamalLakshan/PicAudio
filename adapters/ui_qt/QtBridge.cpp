@@ -1,5 +1,6 @@
 #include "QtBridge.hpp"
 #include "audio/CueSheetParser.hpp"
+#include "audio/SupportedAudioFormats.hpp"
 #include "audio/WaveformExtractor.hpp"
 #include "audio/dsp/AutoEqDatabase.hpp"
 #include "audio/dsp/EqFileParser.hpp"
@@ -220,10 +221,22 @@ void QtBridge::loadSettings() {
   m_monitoredFolders = s.value("library/monitoredFolders").toStringList();
   m_filesystemWatcher = s.value("library/filesystemWatcher", true).toBool();
   m_autoScanOnStartup = s.value("library/autoScanOnStartup", false).toBool();
-  QStringList defaultFormats = {"FLAC", "WAV", "ALAC", "AIFF", "DSD (DSF/DFF)",
-                                "MP3",  "AAC", "M4A",  "OGG",  "OPUS"};
-  m_formatFilters =
-      s.value("library/formatFilters", defaultFormats).toStringList();
+  const QStringList defaultFormats = availableFormatFilterGroups();
+  if (s.contains("library/formatFilters")) {
+    m_formatFilters = s.value("library/formatFilters").toStringList();
+    if (s.value("library/formatFiltersVersion", 1).toInt() < 2) {
+      for (const QString &group : defaultFormats) {
+        if (!m_formatFilters.contains(group, Qt::CaseInsensitive)) {
+          m_formatFilters.append(group);
+        }
+      }
+      s.setValue("library/formatFilters", m_formatFilters);
+      s.setValue("library/formatFiltersVersion", 2);
+    }
+  } else {
+    m_formatFilters = defaultFormats;
+  }
+  syncMetadataFilterGroups();
   m_excludeFolders =
       s.value("library/excludeFolders",
               ".*, node_modules, temp, @eaDir, System Volume Information")
@@ -367,6 +380,7 @@ void QtBridge::saveSettings() {
   s.setValue("library/filesystemWatcher", m_filesystemWatcher);
   s.setValue("library/autoScanOnStartup", m_autoScanOnStartup);
   s.setValue("library/formatFilters", m_formatFilters);
+  s.setValue("library/formatFiltersVersion", 2);
   s.setValue("library/excludeFolders", m_excludeFolders);
   s.setValue("library/artworkPriority", m_artworkPriority);
   s.setValue("library/syncRatingsToTags", m_syncRatingsToTags);
@@ -2714,6 +2728,8 @@ void QtBridge::openAudioFile(const QString &filePath) {
     m_trackModel->loadAllTracks();
     m_albumModel->reload();
     syncQueueModel();
+  } else {
+    showToast("Unsupported or unplayable audio file", "warning");
   }
 }
 
@@ -2760,15 +2776,17 @@ void QtBridge::openFolder(const QString &folderPath, bool enqueue) {
 
 QStringList QtBridge::extractAudioFilesFromUrls(const QList<QUrl> &urls) {
   QStringList audioFiles;
-  static const QStringList extensions = {
-      QStringLiteral(".flac"), QStringLiteral(".wav"), QStringLiteral(".aiff"),
-      QStringLiteral(".aif"),  QStringLiteral(".mp3"), QStringLiteral(".m4a"),
-      QStringLiteral(".alac"), QStringLiteral(".mp4"), QStringLiteral(".m4b"),
-      QStringLiteral(".aac"),  QStringLiteral(".ogg"), QStringLiteral(".oga"),
-      QStringLiteral(".opus"), QStringLiteral(".spx"), QStringLiteral(".dsf"),
-      QStringLiteral(".dff"),  QStringLiteral(".ape"), QStringLiteral(".wv"),
-      QStringLiteral(".wma"),  QStringLiteral(".cue"), QStringLiteral(".m3u"),
-      QStringLiteral(".m3u8"), QStringLiteral(".pls")};
+  auto isSupportedDropExt = [](const QString &extWithDot) {
+    if (extWithDot == QStringLiteral(".cue") ||
+        extWithDot == QStringLiteral(".m3u") ||
+        extWithDot == QStringLiteral(".m3u8") ||
+        extWithDot == QStringLiteral(".pls") ||
+        extWithDot == QStringLiteral(".xspf")) {
+      return true;
+    }
+    return adapters::SupportedAudioFormats::isExtensionSupported(
+        extWithDot.toStdString());
+  };
 
   for (const QUrl &url : urls) {
     QString path = url.isLocalFile() ? url.toLocalFile() : url.toString();
@@ -2786,13 +2804,13 @@ QStringList QtBridge::extractAudioFilesFromUrls(const QList<QUrl> &urls) {
       while (it.hasNext()) {
         it.next();
         QString ext = QStringLiteral(".") + it.fileInfo().suffix().toLower();
-        if (extensions.contains(ext)) {
+        if (isSupportedDropExt(ext)) {
           audioFiles.append(it.filePath());
         }
       }
     } else if (fi.isFile()) {
       QString ext = QStringLiteral(".") + fi.suffix().toLower();
-      if (extensions.contains(ext)) {
+      if (isSupportedDropExt(ext)) {
         audioFiles.append(fi.absoluteFilePath());
       }
     }
@@ -3902,21 +3920,66 @@ void QtBridge::setAutoScanOnStartup(bool enable) {
   }
 }
 
+QStringList QtBridge::availableFormatFilterGroups() const {
+  QStringList list;
+  const auto groups = adapters::SupportedAudioFormats::allFormatFilterGroups();
+  list.reserve(static_cast<qsizetype>(groups.size()));
+  for (const auto &g : groups) {
+    list.append(QString::fromStdString(g));
+  }
+  return list;
+}
+
+QStringList QtBridge::audioFileNameFilters() const {
+  QStringList patterns;
+  const auto exts =
+      adapters::SupportedAudioFormats::allSupportedExtensions(false);
+  patterns.reserve(static_cast<qsizetype>(exts.size()));
+  for (const auto &ext : exts) {
+    patterns.append(QStringLiteral("*.") + QString::fromStdString(ext));
+  }
+  return {QStringLiteral("Audio files (") + patterns.join(QLatin1Char(' ')) +
+              QStringLiteral(")"),
+          QStringLiteral("All files (*)")};
+}
+
+void QtBridge::syncMetadataFilterGroups() {
+  if (auto *adapter = dynamic_cast<adapters::TagLibMetadataAdapter *>(
+          &m_library.getMetadataExtractor())) {
+    std::vector<std::string> groups;
+    if (m_formatFilters.isEmpty()) {
+      groups.push_back("__none__");
+    } else {
+      groups.reserve(static_cast<size_t>(m_formatFilters.size()));
+      for (const QString &f : m_formatFilters) {
+        groups.push_back(f.toStdString());
+      }
+    }
+    adapter->setAllowedFilterGroups(groups);
+  }
+}
+
 void QtBridge::setFormatFilters(const QStringList &formats) {
   if (m_formatFilters != formats) {
     m_formatFilters = formats;
+    syncMetadataFilterGroups();
     saveSettings();
+    emit librarySettingsChanged();
   }
 }
 
 void QtBridge::setFormatFilterEnabled(const QString &format, bool enabled) {
   if (enabled && !m_formatFilters.contains(format, Qt::CaseInsensitive)) {
     m_formatFilters.append(format);
+    syncMetadataFilterGroups();
     saveSettings();
+    emit librarySettingsChanged();
   } else if (!enabled &&
              m_formatFilters.contains(format, Qt::CaseInsensitive)) {
     m_formatFilters.removeAll(format);
+    syncMetadataFilterGroups();
     saveSettings();
+    emit librarySettingsChanged();
   }
 }
 
@@ -4897,8 +4960,8 @@ void QtBridge::resetAllSettingsToDefaults() {
   m_monitoredFolders.clear();
   m_filesystemWatcher = true;
   m_autoScanOnStartup = false;
-  m_formatFilters = {"FLAC", "WAV", "ALAC", "AIFF", "DSD (DSF/DFF)",
-                     "MP3",  "AAC", "M4A",  "OGG",  "OPUS"};
+  m_formatFilters = availableFormatFilterGroups();
+  syncMetadataFilterGroups();
   m_excludeFolders =
       ".*, node_modules, temp, @eaDir, System Volume Information";
   m_artworkPriority = "Embedded Tags First";
@@ -6810,10 +6873,15 @@ QVariantList QtBridge::getDirectoryNodes(const QString &folderPath) const {
     QDir subDir(fi.absoluteFilePath());
     node["hasChildren"] =
         !subDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot).isEmpty();
-    QStringList filters = {"*.flac", "*.wav",  "*.aiff", "*.aif",  "*.mp3",
-                           "*.m4a",  "*.alac", "*.ogg",  "*.opus", "*.dsf",
-                           "*.dff",  "*.ape",  "*.wv",   "*.wma"};
-    node["audioCount"] = subDir.entryList(filters, QDir::Files).count();
+    int count = 0;
+    const QFileInfoList subFiles = subDir.entryInfoList(QDir::Files);
+    for (const auto &sfi : subFiles) {
+      if (adapters::SupportedAudioFormats::isExtensionSupported(
+              sfi.suffix().toStdString())) {
+        ++count;
+      }
+    }
+    node["audioCount"] = count;
     result.append(node);
   }
   return result;
@@ -6827,14 +6895,16 @@ void QtBridge::playPhysicalFolder(const QString &folderPath, bool enqueue) {
   if (!dir.exists())
     return;
 
-  QStringList filters = {"*.flac", "*.wav",  "*.aiff", "*.aif", "*.mp3",
-                         "*.m4a",  "*.alac", "*.mp4",  "*.m4b", "*.aac",
-                         "*.ogg",  "*.oga",  "*.opus", "*.spx", "*.dsf",
-                         "*.dff",  "*.ape",  "*.wv",   "*.wma"};
-  QDirIterator it(clean, filters, QDir::Files, QDirIterator::Subdirectories);
+  QDirIterator it(clean, QDir::Files | QDir::NoSymLinks,
+                  QDirIterator::Subdirectories);
   std::vector<core::Track> tracks;
   while (it.hasNext()) {
     QString fPath = it.next();
+    const QString ext = QStringLiteral(".") + it.fileInfo().suffix().toLower();
+    if (!adapters::SupportedAudioFormats::isExtensionSupported(
+            ext.toStdString())) {
+      continue;
+    }
     auto trkOpt =
         m_library.getDatabasePort().getTrackByPath(fPath.toStdString());
     if (!trkOpt) {

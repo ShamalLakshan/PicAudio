@@ -156,6 +156,8 @@ qt_add_library(ui_adapter STATIC
     audio/dsp/CrossfadeEngine.cpp
     audio/CueSheetParser.hpp
     audio/CueSheetParser.cpp
+    audio/SupportedAudioFormats.hpp
+    audio/SupportedAudioFormats.cpp
     audio/WaveformExtractor.hpp
     audio/WaveformExtractor.cpp
     audio/BitPerfectAudioAdapter.hpp

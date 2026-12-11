@@ -69,6 +69,23 @@ struct Album {
   }
 
   /**
+   * @brief Returns true if the given codec identifier represents lossless audio.
+   */
+  [[nodiscard]] static bool isLosslessCodec(const std::string &codec) {
+    std::string upper;
+    upper.reserve(codec.size());
+    for (char c : codec) {
+      upper += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    }
+    return (upper == "FLAC" || upper == "WAV" || upper == "ALAC" ||
+            upper == "AIFF" || upper == "APE" || upper == "MONKEY'S AUDIO" ||
+            upper == "WAVPACK" || upper == "WV" || upper == "TAK" ||
+            upper == "TTA" || upper == "SHN" || upper == "SHORTEN" ||
+            upper == "PCM" || upper == "WMA LOSSLESS" ||
+            upper == "WMALOSSLESS" || upper == "MLP" || upper == "TRUEHD");
+  }
+
+  /**
    * @brief Formats audio quality summary for UI cards.
    */
   [[nodiscard]] std::string audiophileSummary() const {
@@ -76,8 +93,7 @@ struct Album {
     if (maxSampleRate >= 88200 || maxBitDepth >= 24) {
       summary += " • Hi-Res " + std::to_string(maxBitDepth) + "-bit/" +
                  std::to_string(maxSampleRate / 1000) + "kHz";
-    } else if (primaryCodec == "FLAC" || primaryCodec == "WAV" ||
-               primaryCodec == "ALAC") {
+    } else if (isLosslessCodec(primaryCodec)) {
       summary += " • Lossless " + std::to_string(maxBitDepth) + "-bit/" +
                  std::to_string(maxSampleRate / 1000) + "kHz";
     }

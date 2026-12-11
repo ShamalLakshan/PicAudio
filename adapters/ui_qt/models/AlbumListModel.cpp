@@ -234,8 +234,7 @@ void AlbumListModel::setAlbumsFromTracks(
       a.qualityBadge = "Hi-Res Lossless";
     } else if (a.primaryCodec == "DSD") {
       a.qualityBadge = "DSD";
-    } else if (a.primaryCodec == "FLAC" || a.primaryCodec == "WAV" ||
-               a.primaryCodec == "ALAC" || a.primaryCodec == "AIFF") {
+    } else if (core::Album::isLosslessCodec(a.primaryCodec)) {
       a.qualityBadge = "Lossless";
     } else {
       a.qualityBadge = "Standard";

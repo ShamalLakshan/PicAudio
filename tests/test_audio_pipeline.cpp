@@ -9,6 +9,7 @@
 #include "audio/BitPerfectAudioAdapter.hpp"
 #include "audio/CueSheetParser.hpp"
 #include "audio/LockFreeRingBuffer.hpp"
+#include "audio/SupportedAudioFormats.hpp"
 #include "audio/WaveformExtractor.hpp"
 #include "audio/alsa/AlsaAudioSink.hpp"
 #include "audio/coreaudio/CoreAudioSink.hpp"
@@ -22,10 +23,18 @@
 #include "audio/dsp/ParametricEqualizer.hpp"
 #include "audio/pipewire/PipeWireAudioSink.hpp"
 #include "audio/wasapi/WasapiAudioSink.hpp"
+#include "audioloader.h"
+#include "core/services/LibraryService.hpp"
 #include "core/services/PlayerService.hpp"
 #include "dsp/channelmatrixdsp.h"
 #include "dsp/equalizerdsp.h"
+#include "input/ffmpeg/ffmpeginput.h"
+#include "input/taglibparser.h"
+#include "metadata/TagLibMetadataAdapter.hpp"
+#include "storage/SqliteDatabaseAdapter.hpp"
 #include <QGuiApplication>
+#include <QProcess>
+#include <QStandardPaths>
 
 using namespace adapters;
 
@@ -1265,4 +1274,395 @@ TEST(AudioPipelineTest, BitPerfectAudioEnginePlaybackDecodesAudio) {
   EXPECT_TRUE(engine->isPlaying());
   engine->stop();
   std::filesystem::remove(tempWav);
+}
+
+namespace {
+
+void writeLe16(std::ofstream &out, uint16_t v) {
+  uint8_t b[2] = {static_cast<uint8_t>(v & 0xFF),
+                  static_cast<uint8_t>((v >> 8) & 0xFF)};
+  out.write(reinterpret_cast<const char *>(b), 2);
+}
+
+void writeLe32(std::ofstream &out, uint32_t v) {
+  uint8_t b[4] = {
+      static_cast<uint8_t>(v & 0xFF), static_cast<uint8_t>((v >> 8) & 0xFF),
+      static_cast<uint8_t>((v >> 16) & 0xFF),
+      static_cast<uint8_t>((v >> 24) & 0xFF)};
+  out.write(reinterpret_cast<const char *>(b), 4);
+}
+
+void writeLe64(std::ofstream &out, uint64_t v) {
+  uint8_t b[8] = {
+      static_cast<uint8_t>(v & 0xFF),
+      static_cast<uint8_t>((v >> 8) & 0xFF),
+      static_cast<uint8_t>((v >> 16) & 0xFF),
+      static_cast<uint8_t>((v >> 24) & 0xFF),
+      static_cast<uint8_t>((v >> 32) & 0xFF),
+      static_cast<uint8_t>((v >> 40) & 0xFF),
+      static_cast<uint8_t>((v >> 48) & 0xFF),
+      static_cast<uint8_t>((v >> 56) & 0xFF)};
+  out.write(reinterpret_cast<const char *>(b), 8);
+}
+
+void writeBe16(std::ofstream &out, uint16_t v) {
+  uint8_t b[2] = {static_cast<uint8_t>((v >> 8) & 0xFF),
+                  static_cast<uint8_t>(v & 0xFF)};
+  out.write(reinterpret_cast<const char *>(b), 2);
+}
+
+void writeBe32(std::ofstream &out, uint32_t v) {
+  uint8_t b[4] = {
+      static_cast<uint8_t>((v >> 24) & 0xFF),
+      static_cast<uint8_t>((v >> 16) & 0xFF),
+      static_cast<uint8_t>((v >> 8) & 0xFF), static_cast<uint8_t>(v & 0xFF)};
+  out.write(reinterpret_cast<const char *>(b), 4);
+}
+
+void writeBe64(std::ofstream &out, uint64_t v) {
+  uint8_t b[8] = {
+      static_cast<uint8_t>((v >> 56) & 0xFF),
+      static_cast<uint8_t>((v >> 48) & 0xFF),
+      static_cast<uint8_t>((v >> 40) & 0xFF),
+      static_cast<uint8_t>((v >> 32) & 0xFF),
+      static_cast<uint8_t>((v >> 24) & 0xFF),
+      static_cast<uint8_t>((v >> 16) & 0xFF),
+      static_cast<uint8_t>((v >> 8) & 0xFF),
+      static_cast<uint8_t>(v & 0xFF)};
+  out.write(reinterpret_cast<const char *>(b), 8);
+}
+
+void writeTestPcmWav(const std::filesystem::path &path, uint32_t sampleRate,
+                     uint16_t bitsPerSample, uint16_t channels,
+                     uint32_t frameCount) {
+  std::ofstream out(path, std::ios::binary);
+  const uint32_t bytesPerSample = bitsPerSample / 8;
+  const uint32_t dataBytes = frameCount * channels * bytesPerSample;
+  out.write("RIFF", 4);
+  writeLe32(out, 36 + dataBytes);
+  out.write("WAVE", 4);
+  out.write("fmt ", 4);
+  writeLe32(out, 16);
+  writeLe16(out, 1);
+  writeLe16(out, channels);
+  writeLe32(out, sampleRate);
+  writeLe32(out, sampleRate * channels * bytesPerSample);
+  writeLe16(out, channels * bytesPerSample);
+  writeLe16(out, bitsPerSample);
+  out.write("data", 4);
+  writeLe32(out, dataBytes);
+
+  for (uint32_t f = 0; f < frameCount; ++f) {
+    const double val =
+        std::sin(2.0 * M_PI * 440.0 * static_cast<double>(f) / sampleRate);
+    for (uint16_t c = 0; c < channels; ++c) {
+      if (bitsPerSample == 16) {
+        int16_t s = static_cast<int16_t>(val * 16000.0);
+        writeLe16(out, static_cast<uint16_t>(s));
+      } else if (bitsPerSample == 24) {
+        int32_t s = static_cast<int32_t>(val * 4000000.0);
+        uint8_t b[3] = {static_cast<uint8_t>(s & 0xFF),
+                        static_cast<uint8_t>((s >> 8) & 0xFF),
+                        static_cast<uint8_t>((s >> 16) & 0xFF)};
+        out.write(reinterpret_cast<const char *>(b), 3);
+      }
+    }
+  }
+}
+
+void writeTestDsfFile(const std::filesystem::path &path) {
+  std::ofstream out(path, std::ios::binary);
+  constexpr uint32_t blockSize = 4096;
+  constexpr uint32_t channels = 2;
+  // 8 blocks per channel (~93 ms of DSD64)
+  constexpr uint32_t blocksPerChannel = 8;
+  constexpr uint64_t dataPayloadBytes =
+      static_cast<uint64_t>(blockSize) * channels * blocksPerChannel;
+  constexpr uint64_t sampleCount =
+      static_cast<uint64_t>(blockSize) * blocksPerChannel * 8ULL;
+  constexpr uint64_t totalFileSize = 28 + 52 + 12 + dataPayloadBytes;
+
+  out.write("DSD ", 4);
+  writeLe64(out, 28);
+  writeLe64(out, totalFileSize);
+  writeLe64(out, 0);
+
+  out.write("fmt ", 4);
+  writeLe64(out, 52);
+  writeLe32(out, 1);
+  writeLe32(out, 0);
+  writeLe32(out, 2);
+  writeLe32(out, channels);
+  writeLe32(out, 2822400);
+  writeLe32(out, 1);
+  writeLe64(out, sampleCount);
+  writeLe32(out, blockSize);
+  writeLe32(out, 0);
+
+  out.write("data", 4);
+  writeLe64(out, 12 + dataPayloadBytes);
+  std::vector<char> dsdSilence(dataPayloadBytes, static_cast<char>(0x69));
+  out.write(dsdSilence.data(), static_cast<std::streamsize>(dsdSilence.size()));
+}
+
+void writeTestDffFile(const std::filesystem::path &path) {
+  std::ofstream out(path, std::ios::binary);
+  constexpr uint32_t dataBytes = 32768; // ~46 ms of DSD64 stereo
+  // Subchunks inside PROP: FS (4) + CHNL (6) + CMPR (18) + ABSS? No, minimal:
+  // PROP payload = "SND " (4) + FS(12+4=16) + CHNL(12+6=18) + CMPR(12+18=30) = 68
+  constexpr uint64_t fsChunkSize = 4;
+  constexpr uint64_t chnlChunkSize = 2 + 4 * 2; // nbChannels(2) + "SLFT" + "SRGT"
+  constexpr uint64_t cmprChunkSize = 4 + 1 + 14; // "DSD " + count(1) + 14 bytes (padded to even: +1 pad = 20)
+  constexpr uint64_t propPayloadSize =
+      4 + (12 + fsChunkSize) + (12 + chnlChunkSize) + (12 + 20);
+  constexpr uint64_t fverPayloadSize = 4;
+  constexpr uint64_t frm8PayloadSize =
+      4 + (12 + fverPayloadSize) + (12 + propPayloadSize) + (12 + dataBytes);
+
+  out.write("FRM8", 4);
+  writeBe64(out, frm8PayloadSize);
+  out.write("DSD ", 4);
+
+  out.write("FVER", 4);
+  writeBe64(out, fverPayloadSize);
+  writeBe32(out, 0x01050000);
+
+  out.write("PROP", 4);
+  writeBe64(out, propPayloadSize);
+  out.write("SND ", 4);
+
+  out.write("FS  ", 4);
+  writeBe64(out, fsChunkSize);
+  writeBe32(out, 2822400);
+
+  out.write("CHNL", 4);
+  writeBe64(out, chnlChunkSize);
+  writeBe16(out, 2);
+  out.write("SLFT", 4);
+  out.write("SRGT", 4);
+
+  out.write("CMPR", 4);
+  writeBe64(out, cmprChunkSize);
+  out.write("DSD ", 4);
+  const char cmprName[16] = {14, 'n', 'o', 't', ' ', 'c', 'o', 'm',
+                           'p', 'r', 'e', 's', 's', 'e', 'd', 0};
+  out.write(cmprName, 16);
+
+  out.write("DSD ", 4);
+  writeBe64(out, dataBytes);
+  std::vector<char> dsdSilence(dataBytes, static_cast<char>(0x69));
+  out.write(dsdSilence.data(), static_cast<std::streamsize>(dsdSilence.size()));
+}
+
+} // namespace
+
+TEST(AudioPipelineTest, SupportedExtensionsMatchFFmpegDecoderRegistry) {
+  ensureTestCoreApp();
+  PicAudioEngine::FFmpegDecoder decoder;
+  const QStringList decoderExts = decoder.extensions();
+  const auto supportedExts =
+      SupportedAudioFormats::allSupportedExtensions(false);
+  ASSERT_FALSE(supportedExts.empty());
+  for (const auto &ext : supportedExts) {
+    EXPECT_TRUE(decoderExts.contains(QString::fromStdString(ext)))
+        << "Scanned extension '" << ext << "' is missing from FFmpegDecoder";
+  }
+}
+
+TEST(AudioPipelineTest, EveryScannedAudioFormatCanBeDecodedAndLoaded) {
+  ensureTestCoreApp();
+
+  namespace fs = std::filesystem;
+  const fs::path scanDir =
+      fs::temp_directory_path() / "picaudio_wider_formats_test";
+  std::error_code ec;
+  fs::remove_all(scanDir, ec);
+  fs::create_directories(scanDir, ec);
+
+  // Always synthesize PCM WAV (standard & hi-res), DSF, and DFF
+  writeTestPcmWav(scanDir / "pcm_16_44.wav", 44100, 16, 2, 22050);
+  writeTestPcmWav(scanDir / "hires_24_96.wav", 96000, 24, 2, 24000);
+  writeTestDsfFile(scanDir / "dsd64.dsf");
+  writeTestDffFile(scanDir / "dsd64.dff");
+
+  // Unplayable / corrupt / non-audio files that must NOT be scanned
+  {
+    std::ofstream bad1(scanDir / "empty.flac", std::ios::binary);
+    std::ofstream bad2(scanDir / "corrupt.mp3", std::ios::binary);
+    bad2 << "not an mp3 audio stream";
+  }
+
+  // When ffmpeg CLI is present, also synthesize wide container/codec matrix
+  const QString ffmpegExe = QStandardPaths::findExecutable("ffmpeg");
+  size_t expectedScannedCount = 4; // pcm_16_44.wav, hires_24_96.wav, dsd64.dsf, dsd64.dff
+  if (!ffmpegExe.isEmpty()) {
+    struct SynthSpec {
+      const char *filename;
+      QStringList args;
+      const char *expectedCodec;
+    };
+
+    const QString srcWav =
+        QString::fromStdString((scanDir / "pcm_16_44.wav").string());
+    const QString hiResWav =
+        QString::fromStdString((scanDir / "hires_24_96.wav").string());
+
+    const std::vector<SynthSpec> specs = {
+        {"test_opus.opus", {"-i", srcWav, "-c:a", "libopus", "-metadata", "title=OpusTest"}, "OPUS"},
+        {"test_aac.aac", {"-i", srcWav, "-c:a", "aac"}, "AAC"},
+        {"test_m4a_aac.m4a", {"-i", srcWav, "-c:a", "aac", "-metadata", "title=M4aAac"}, "AAC"},
+        {"test_m4a_alac.m4a", {"-i", hiResWav, "-c:a", "alac", "-metadata", "title=M4aAlac"}, "ALAC"},
+        {"test_alac.alac", {"-i", hiResWav, "-f", "caf", "-c:a", "alac"}, "ALAC"},
+        {"test_hires.flac", {"-i", hiResWav, "-c:a", "flac", "-metadata", "title=HiResFlac"}, "FLAC"},
+        {"test_ogg_flac.oga", {"-i", srcWav, "-f", "ogg", "-c:a", "flac"}, "FLAC"},
+        {"test_ogg_vorbis.ogg", {"-i", srcWav, "-c:a", "libvorbis"}, "VORBIS"},
+        {"test_speex.spx", {"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=16000:duration=0.3", "-f", "ogg", "-c:a", "libspeex"}, "SPEEX"},
+        {"test_aiff.aiff", {"-i", hiResWav, "-c:a", "pcm_s24be"}, "AIFF"},
+        {"test_aif.aif", {"-i", srcWav, "-f", "aiff", "-c:a", "pcm_s16be"}, "AIFF"},
+        {"test_caf.caf", {"-i", hiResWav, "-c:a", "alac"}, "ALAC"},
+        {"test_w64.w64", {"-i", hiResWav, "-c:a", "pcm_s24le"}, "WAV"},
+        {"test_au.au", {"-i", srcWav, "-c:a", "pcm_s16be"}, "PCM"},
+        {"test_wv.wv", {"-i", hiResWav, "-c:a", "wavpack"}, "WAVPACK"},
+        {"test_tta.tta", {"-i", srcWav, "-c:a", "tta"}, "TTA"},
+        {"test_mp3.mp3", {"-i", srcWav, "-c:a", "libmp3lame"}, "MP3"},
+        {"test_mp2.mp2", {"-i", srcWav, "-c:a", "mp2"}, "MP2"},
+        {"test_wma.wma", {"-i", srcWav, "-c:a", "wmav2"}, "WMA"},
+        {"test_mka.mka", {"-i", srcWav, "-c:a", "flac"}, "FLAC"},
+        {"test_webm.webm", {"-i", srcWav, "-c:a", "libopus"}, "OPUS"},
+        {"test_ac3.ac3", {"-i", srcWav, "-c:a", "ac3"}, "AC3"},
+        {"test_eac3.eac3", {"-i", srcWav, "-c:a", "eac3"}, "E-AC3"},
+    };
+
+    for (const auto &spec : specs) {
+      const QString outPath =
+          QString::fromStdString((scanDir / spec.filename).string());
+      QStringList args = {"-y", "-loglevel", "error"};
+      args.append(spec.args);
+      args.append(outPath);
+
+      QProcess proc;
+      proc.start(ffmpegExe, args);
+      if (proc.waitForFinished(10000) && proc.exitCode() == 0 &&
+          fs::exists(scanDir / spec.filename)) {
+        ++expectedScannedCount;
+      } else {
+        fs::remove(scanDir / spec.filename, ec);
+      }
+    }
+
+    // Create a silent video-only MP4 that must NOT be scanned as an audio track
+    const QString videoOnlyMp4 =
+        QString::fromStdString((scanDir / "silent_video.mp4").string());
+    QProcess vidProc;
+    vidProc.start(ffmpegExe,
+                  {"-y", "-loglevel", "error", "-f", "lavfi", "-i",
+                   "color=c=black:s=64x64:d=0.2", "-an", videoOnlyMp4});
+    vidProc.waitForFinished(10000);
+  }
+
+  TagLibMetadataAdapter extractor;
+  SqliteDatabaseAdapter db;
+  const std::string dbPath = (scanDir / "test_scan.db").string();
+  ASSERT_TRUE(db.initialize(dbPath));
+
+  core::LibraryService library(db, extractor);
+  library.scanDirectory(scanDir.string());
+
+  const auto tracks = db.getAllTracks();
+  EXPECT_EQ(tracks.size(), expectedScannedCount);
+  ASSERT_GE(tracks.size(), 4u);
+
+  // Confirm corrupt / empty / video-only files were excluded
+  EXPECT_FALSE(db.getTrackByPath((scanDir / "empty.flac").string()).has_value());
+  EXPECT_FALSE(
+      db.getTrackByPath((scanDir / "corrupt.mp3").string()).has_value());
+  EXPECT_FALSE(
+      db.getTrackByPath((scanDir / "silent_video.mp4").string()).has_value());
+
+  // Set up the exact AudioLoader + BitPerfectAudioEngine decoder stack
+  PicAudioEngine::AudioLoader loader;
+  loader.addDecoder(
+      QStringLiteral("FFmpeg"),
+      []() { return std::make_unique<PicAudioEngine::FFmpegDecoder>(); }, 1000);
+  loader.addReader(
+      QStringLiteral("TagLib"),
+      []() { return std::make_unique<PicAudioEngine::TagLibReader>(); }, 100);
+  loader.addReader(
+      QStringLiteral("FFmpeg"),
+      []() { return std::make_unique<PicAudioEngine::FFmpegReader>(); }, 1000);
+
+  auto engine = std::make_shared<BitPerfectAudioEngine>();
+  ASSERT_TRUE(engine->initialize(44100, 2));
+
+  // Verify EVERY scanned track has valid specs and actually decodes PCM audio
+  for (const auto &t : tracks) {
+    EXPECT_GT(t.sampleRate, 0u) << "Track: " << t.filePath;
+    EXPECT_GT(t.channels, 0u) << "Track: " << t.filePath;
+    EXPECT_GT(t.durationMs, 0u) << "Track: " << t.filePath;
+    EXPECT_FALSE(t.codec.empty()) << "Track: " << t.filePath;
+
+    PicAudioEngine::Track engineTrack{QString::fromStdString(t.filePath)};
+    ASSERT_TRUE(loader.readTrackMetadata(engineTrack))
+        << "Reader failed for scanned track: " << t.filePath;
+
+    auto loaded = loader.loadDecoderForTrack(
+        engineTrack, PicAudioEngine::AudioDecoder::NoLooping, {});
+    ASSERT_NE(loaded.decoder, nullptr)
+        << "No decoder for scanned track: " << t.filePath;
+    ASSERT_TRUE(loaded.format.has_value() && loaded.format->isValid())
+        << "Invalid decoded AudioFormat for: " << t.filePath;
+
+    loaded.decoder->start();
+    const auto readRes = loaded.decoder->readAudio(4096);
+    EXPECT_EQ(readRes.status, PicAudioEngine::AudioDecoder::ReadStatus::DecodedAudio)
+        << "Failed decoding PCM frames for scanned track: " << t.filePath;
+    EXPECT_GT(readRes.buffer.byteCount(), 0)
+        << "Decoded 0 bytes for scanned track: " << t.filePath;
+    loaded.decoder->stop();
+
+    EXPECT_TRUE(engine->load(t.filePath))
+        << "BitPerfectAudioEngine::load failed for: " << t.filePath;
+    EXPECT_GT(engine->getDurationMs(), 0u)
+        << "BitPerfectAudioEngine reported 0 duration for: " << t.filePath;
+  }
+
+  // Verify specific codec classifications when synthesized
+  if (auto dsf = db.getTrackByPath((scanDir / "dsd64.dsf").string())) {
+    EXPECT_EQ(dsf->codec, "DSD");
+    EXPECT_EQ(dsf->bitDepth, 1u);
+    EXPECT_EQ(dsf->sampleRate, 2822400u);
+  }
+  if (auto dff = db.getTrackByPath((scanDir / "dsd64.dff").string())) {
+    EXPECT_EQ(dff->codec, "DSD");
+    EXPECT_EQ(dff->bitDepth, 1u);
+    EXPECT_EQ(dff->sampleRate, 2822400u);
+  }
+  if (auto hires = db.getTrackByPath((scanDir / "hires_24_96.wav").string())) {
+    EXPECT_EQ(hires->sampleRate, 96000u);
+    EXPECT_EQ(hires->bitDepth, 24u);
+  }
+  if (auto m4aAac = db.getTrackByPath((scanDir / "test_m4a_aac.m4a").string())) {
+    EXPECT_EQ(m4aAac->codec, "AAC");
+  }
+  if (auto m4aAlac =
+          db.getTrackByPath((scanDir / "test_m4a_alac.m4a").string())) {
+    EXPECT_EQ(m4aAlac->codec, "ALAC");
+  }
+  if (auto opus = db.getTrackByPath((scanDir / "test_opus.opus").string())) {
+    EXPECT_EQ(opus->codec, "OPUS");
+  }
+  if (auto aac = db.getTrackByPath((scanDir / "test_aac.aac").string())) {
+    EXPECT_EQ(aac->codec, "AAC");
+  }
+  if (auto flac = db.getTrackByPath((scanDir / "test_hires.flac").string())) {
+    EXPECT_EQ(flac->codec, "FLAC");
+    EXPECT_EQ(flac->sampleRate, 96000u);
+    EXPECT_EQ(flac->bitDepth, 24u);
+  }
+
+  engine->stop();
+  engine.reset();
+  QCoreApplication::processEvents();
+
+  fs::remove_all(scanDir, ec);
 }

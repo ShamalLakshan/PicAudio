@@ -1,4 +1,5 @@
 #include "CueSheetParser.hpp"
+#include "SupportedAudioFormats.hpp"
 #include "metadata/TagLibMetadataAdapter.hpp"
 
 #include <algorithm>
@@ -117,10 +118,8 @@ CueSheetParser::resolveAudioFile(const std::string &cueFilePath,
   fs::path dir = cuePath.parent_path();
   std::string cleanRef = trimString(referencedFilename);
 
-  static const std::vector<std::string> audioExts = {
-      ".flac", ".wav", ".m4a", ".alac", ".mp3", ".ape",
-      ".wv",   ".ogg", ".oga", ".opus", ".aac", ".aiff",
-      ".aif",  ".wma", ".mp4", ".m4b",  ".dsf", ".dff"};
+  const std::vector<std::string> audioExts =
+      SupportedAudioFormats::allSupportedExtensions(true);
 
   // 1. Direct path check
   if (!cleanRef.empty()) {

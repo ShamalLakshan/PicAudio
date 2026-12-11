@@ -747,8 +747,7 @@ std::vector<core::Album> SqliteDatabaseAdapter::getAllAlbums() {
       a.qualityBadge = "Hi-Res Lossless";
     } else if (a.primaryCodec == "DSD") {
       a.qualityBadge = "DSD";
-    } else if (a.primaryCodec == "FLAC" || a.primaryCodec == "WAV" ||
-               a.primaryCodec == "ALAC" || a.primaryCodec == "AIFF") {
+    } else if (core::Album::isLosslessCodec(a.primaryCodec)) {
       a.qualityBadge = "Lossless";
     } else {
       a.qualityBadge = "Standard";
@@ -955,8 +954,7 @@ core::Album SqliteDatabaseAdapter::getUntaggedAlbumSummary() {
 
   if (summary.maxSampleRate >= 88200 || summary.maxBitDepth >= 24) {
     summary.qualityBadge = "Hi-Res Lossless";
-  } else if (summary.primaryCodec == "FLAC" || summary.primaryCodec == "WAV" ||
-             summary.primaryCodec == "ALAC" || summary.primaryCodec == "AIFF") {
+  } else if (core::Album::isLosslessCodec(summary.primaryCodec)) {
     summary.qualityBadge = "Lossless";
   } else {
     summary.qualityBadge = "Mixed";

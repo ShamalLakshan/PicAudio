@@ -2970,13 +2970,14 @@ Dialog {
 
                     GridLayout {
                         Layout.fillWidth: true
-                        columns: 5
-                        rowSpacing: 8
-                        columnSpacing: 12
+                        columns: 4
+                        rowSpacing: Theme.spacingSmall
+                        columnSpacing: Theme.spacingMedium
 
                         Repeater {
-                            model: ["FLAC", "WAV", "ALAC", "AIFF", "DSD (DSF/DFF)", "MP3", "AAC", "M4A", "OGG", "OPUS"]
+                            model: bridge.availableFormatFilterGroups
                             delegate: StyledCheckBox {
+                                Layout.fillWidth: true
                                 text: modelData
                                 checked: bridge.isFormatFilterEnabled(modelData)
                                 onToggled: bridge.setFormatFilterEnabled(modelData, checked)

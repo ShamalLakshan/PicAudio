@@ -40,6 +40,15 @@ public:
   std::string extractLyrics(const std::string &filePath) override;
   void setArtworkPriority(bool preferEmbedded) override;
 
+  /**
+   * @brief Restricts supportsFormat() to extensions belonging to the specified
+   * filter groups. An empty list enables all supported formats.
+   */
+  void setAllowedFilterGroups(const std::vector<std::string> &groups);
+
+  /** @brief Returns the configured format filter groups (empty means all). */
+  [[nodiscard]] std::vector<std::string> allowedFilterGroups() const;
+
   // Tag Writing & Atomic Updates (Phase 4)
   bool writeTags(const std::string &filePath,
                  const std::unordered_map<std::string, std::string> &tags);
@@ -79,7 +88,8 @@ private:
   extractFromApe(TagLib::APE::Tag *apeTag);
 
   bool m_preferEmbedded{true};
-  std::mutex m_cacheMutex;
+  mutable std::mutex m_cacheMutex;
+  std::vector<std::string> m_allowedFilterGroups;
   std::unordered_map<std::string, std::optional<core::ExtractedArtwork>>
       m_folderArtCache;
 };

@@ -881,7 +881,7 @@ AudioFileFormat audioFileFormat(const QString& mimeType)
     if(mimeType == "audio/mpeg"_L1 || mimeType == "audio/mpeg3"_L1 || mimeType == "audio/x-mpeg"_L1) {
         return AudioFileFormat::Mpeg;
     }
-    if(mimeType == "audio/x-aiff"_L1 || mimeType == "audio/x-aifc"_L1) {
+    if(mimeType == "audio/x-aiff"_L1 || mimeType == "audio/x-aifc"_L1 || mimeType == "audio/aiff"_L1) {
         return AudioFileFormat::Aiff;
     }
     if(mimeType == "audio/vnd.wave"_L1 || mimeType == "audio/wav"_L1 || mimeType == "audio/x-wav"_L1) {
@@ -896,7 +896,9 @@ AudioFileFormat audioFileFormat(const QString& mimeType)
     if(mimeType == "audio/x-wavpack"_L1) {
         return AudioFileFormat::WavPack;
     }
-    if(mimeType == "audio/mp4"_L1 || mimeType == "video/mp4"_L1 || mimeType == "audio/vnd.audible.aax"_L1) {
+    if(mimeType == "audio/mp4"_L1 || mimeType == "video/mp4"_L1 || mimeType == "audio/x-m4a"_L1
+       || mimeType == "audio/x-m4b"_L1 || mimeType == "audio/x-m4r"_L1
+       || mimeType == "audio/vnd.audible.aax"_L1) {
         return AudioFileFormat::Mp4;
     }
     if(mimeType == "audio/flac"_L1 || mimeType == "audio/x-flac"_L1) {
@@ -3016,9 +3018,10 @@ bool writeOpusHeaderGainQ78(QIODevice* device, int16_t gain)
 
 QStringList TagLibReader::extensions() const
 {
-    static const QStringList extensions{u"mp1"_s, u"mp2"_s,  u"mp3"_s, u"ogg"_s,  u"opus"_s, u"oga"_s,
-                                        u"m4a"_s, u"wav"_s,  u"wv"_s,  u"flac"_s, u"wma"_s,  u"asf"_s,
-                                        u"mpc"_s, u"aiff"_s, u"ape"_s, u"mp4"_s,
+    static const QStringList extensions{u"mp1"_s,  u"mp2"_s,  u"mp3"_s, u"mpa"_s,  u"ogg"_s,  u"opus"_s,
+                                        u"oga"_s,  u"m4a"_s,  u"m4b"_s, u"m4r"_s,  u"wav"_s,  u"wv"_s,
+                                        u"flac"_s, u"wma"_s,  u"asf"_s, u"mpc"_s,  u"mp+"_s,  u"mpp"_s,
+                                        u"aiff"_s, u"aif"_s,  u"aifc"_s, u"ape"_s, u"mp4"_s,
 #if (TAGLIB_MAJOR_VERSION >= 2)
                                         u"dsf"_s, u"dff"_s
 #endif
@@ -3455,6 +3458,10 @@ bool TagLibReader::readTrack(const AudioSource& source, Track& track)
             qCInfo(TAGLIB) << "Unsupported mime type (" << m_mimeType << "):" << source.filepath;
             return false;
         }
+    }
+
+    if(track.sampleRate() <= 0 && track.duration() == 0) {
+        return false;
     }
 
     if(track.codec().isEmpty()) {

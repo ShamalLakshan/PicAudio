@@ -11,6 +11,7 @@
 #include <QSettings>
 #include <QStandardPaths>
 #include <QTemporaryDir>
+#include <QUrl>
 #include <gtest/gtest.h>
 
 namespace {
@@ -390,6 +391,35 @@ TEST_F(SettingsTest, LibrarySettingsGettersAndSetters) {
   EXPECT_TRUE(bridge.autoScanOnStartup());
 
   // Format Filters
+  const QStringList allGroups = bridge.availableFormatFilterGroups();
+  EXPECT_TRUE(allGroups.contains("OPUS"));
+  EXPECT_TRUE(allGroups.contains("AAC"));
+  EXPECT_TRUE(allGroups.contains("M4A"));
+  EXPECT_TRUE(allGroups.contains("DSD (DSF/DFF)"));
+  EXPECT_TRUE(allGroups.contains("TAK / TTA"));
+
+  const QStringList nameFilters = bridge.audioFileNameFilters();
+  ASSERT_FALSE(nameFilters.isEmpty());
+  EXPECT_TRUE(nameFilters.first().contains("*.opus"));
+  EXPECT_TRUE(nameFilters.first().contains("*.dsf"));
+  EXPECT_TRUE(nameFilters.first().contains("*.tak"));
+
+  QTemporaryDir dropDir;
+  ASSERT_TRUE(dropDir.isValid());
+  const QStringList dropCandidates = {
+      "track.opus", "track.aac", "track.dsf", "track.tak",
+      "track.tta",  "track.mka", "track.ac3", "notes.txt", "movie.mkv"};
+  QList<QUrl> dropUrls;
+  for (const QString &name : dropCandidates) {
+    QFile f(dropDir.filePath(name));
+    ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+    f.write("test");
+    f.close();
+    dropUrls.append(QUrl::fromLocalFile(f.fileName()));
+  }
+  const QStringList filteredDrops = bridge.extractAudioFilesFromUrls(dropUrls);
+  EXPECT_EQ(filteredDrops.size(), 7);
+
   QStringList customFormats = {"FLAC", "DSD (DSF/DFF)", "OPUS"};
   bridge.setFormatFilters(customFormats);
   EXPECT_EQ(bridge.formatFilters(), customFormats);

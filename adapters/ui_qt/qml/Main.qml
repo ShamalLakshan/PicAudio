@@ -288,7 +288,7 @@ ApplicationWindow {
     FileDialog {
         id: openAudioFileDialog
         title: "Open Audio File"
-        nameFilters: ["Audio files (*.mp3 *.flac *.wav *.ogg *.opus *.m4a *.aac *.alac *.aiff *.ape *.wv *.dsf *.dff)", "All files (*)"]
+        nameFilters: bridge.audioFileNameFilters
         onAccepted: bridge.openAudioFile(selectedFile.toString())
     }
 

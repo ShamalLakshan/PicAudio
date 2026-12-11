@@ -266,6 +266,9 @@ class QtBridge : public QObject {
                  setAutoScanOnStartup NOTIFY librarySettingsChanged)
   Q_PROPERTY(QStringList formatFilters READ formatFilters WRITE setFormatFilters
                  NOTIFY librarySettingsChanged)
+  Q_PROPERTY(QStringList availableFormatFilterGroups READ
+                 availableFormatFilterGroups CONSTANT)
+  Q_PROPERTY(QStringList audioFileNameFilters READ audioFileNameFilters CONSTANT)
   Q_PROPERTY(QString excludeFolders READ excludeFolders WRITE setExcludeFolders
                  NOTIFY librarySettingsChanged)
   Q_PROPERTY(QString artworkPriority READ artworkPriority WRITE
@@ -575,6 +578,8 @@ public:
   [[nodiscard]] bool filesystemWatcher() const { return m_filesystemWatcher; }
   [[nodiscard]] bool autoScanOnStartup() const { return m_autoScanOnStartup; }
   [[nodiscard]] QStringList formatFilters() const { return m_formatFilters; }
+  [[nodiscard]] QStringList availableFormatFilterGroups() const;
+  [[nodiscard]] QStringList audioFileNameFilters() const;
   [[nodiscard]] QString excludeFolders() const { return m_excludeFolders; }
   [[nodiscard]] QString artworkPriority() const { return m_artworkPriority; }
   [[nodiscard]] bool groupAlbumsByTitle() const { return m_groupAlbumsByTitle; }
@@ -1527,12 +1532,13 @@ private:
   QString m_queueAutoFillMode{"Loop Context"};
   int m_historyRetentionLimit{200};
 
+  void syncMetadataFilterGroups();
+
   // Library & Folders Settings
   QStringList m_monitoredFolders;
   bool m_filesystemWatcher{true};
   bool m_autoScanOnStartup{false};
-  QStringList m_formatFilters{"FLAC", "WAV", "ALAC", "AIFF", "DSD (DSF/DFF)",
-                              "MP3",  "AAC", "M4A",  "OGG",  "OPUS"};
+  QStringList m_formatFilters;
   QString m_excludeFolders{
       ".*, node_modules, temp, @eaDir, System Volume Information"};
   QString m_artworkPriority{"Embedded Tags First"};

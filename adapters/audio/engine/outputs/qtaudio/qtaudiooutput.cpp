@@ -53,11 +53,30 @@ bool QtAudioOutput::init(const AudioFormat& format)
 
     if(!device.isFormatSupported(m_qtFormat)) {
         m_qtFormat = device.preferredFormat();
+        m_format.setSampleRate(m_qtFormat.sampleRate());
+        m_format.setChannelCount(m_qtFormat.channelCount());
+        switch(m_qtFormat.sampleFormat()) {
+        case QAudioFormat::UInt8:
+            m_format.setSampleFormat(SampleFormat::U8);
+            break;
+        case QAudioFormat::Int16:
+            m_format.setSampleFormat(SampleFormat::S16);
+            break;
+        case QAudioFormat::Int32:
+            m_format.setSampleFormat(SampleFormat::S32);
+            break;
+        case QAudioFormat::Float:
+            m_format.setSampleFormat(SampleFormat::F32);
+            break;
+        default:
+            break;
+        }
+        m_format.clearChannelLayout();
     }
 
     m_sink = std::make_unique<QAudioSink>(device, m_qtFormat);
-    m_bufferSizeFrames = std::max(2048, format.sampleRate() / 10);
-    m_sink->setBufferSize(m_bufferSizeFrames * format.bytesPerFrame());
+    m_bufferSizeFrames = std::max(2048, m_format.sampleRate() / 10);
+    m_sink->setBufferSize(m_bufferSizeFrames * m_format.bytesPerFrame());
     m_ioDevice = m_sink->start();
     m_initialised = (m_ioDevice != nullptr);
 

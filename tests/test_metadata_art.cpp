@@ -9,6 +9,8 @@
 #include "core/services/PlayerService.hpp"
 #include "mocks/MockAudioEnginePort.hpp"
 #include <QBuffer>
+#include <QCoreApplication>
+#include <QGuiApplication>
 #include <QImage>
 #include <filesystem>
 #include <fstream>
@@ -16,11 +18,22 @@
 
 namespace fs = std::filesystem;
 
+static void ensureMetadataTestGuiApp() {
+  qputenv("QT_QPA_PLATFORM", "offscreen");
+  if (!QCoreApplication::instance()) {
+    static int argc = 1;
+    static char appName[] = "picaudio_tests";
+    static char *argv[] = {appName, nullptr};
+    new QGuiApplication(argc, argv);
+  }
+}
+
 class MetadataArtTest : public ::testing::Test {
 protected:
   fs::path m_testDir;
 
   void SetUp() override {
+    ensureMetadataTestGuiApp();
     m_testDir = fs::temp_directory_path() / "picaudio_test_art";
     fs::remove_all(m_testDir);
     fs::create_directories(m_testDir);
@@ -80,22 +93,98 @@ TEST_F(MetadataArtTest, SupportsAllCommonAudioExtensionsCaseInsensitively) {
   EXPECT_TRUE(adapter.supportsFormat(".FLAC"));
   EXPECT_TRUE(adapter.supportsFormat(".mp3"));
   EXPECT_TRUE(adapter.supportsFormat(".MP3"));
+  EXPECT_TRUE(adapter.supportsFormat(".mp2"));
+  EXPECT_TRUE(adapter.supportsFormat(".mp1"));
   EXPECT_TRUE(adapter.supportsFormat(".m4a"));
   EXPECT_TRUE(adapter.supportsFormat(".M4A"));
+  EXPECT_TRUE(adapter.supportsFormat(".m4b"));
+  EXPECT_TRUE(adapter.supportsFormat(".m4r"));
   EXPECT_TRUE(adapter.supportsFormat(".alac"));
+  EXPECT_TRUE(adapter.supportsFormat(".aac"));
+  EXPECT_TRUE(adapter.supportsFormat(".adts"));
   EXPECT_TRUE(adapter.supportsFormat(".wav"));
+  EXPECT_TRUE(adapter.supportsFormat(".w64"));
   EXPECT_TRUE(adapter.supportsFormat(".aiff"));
+  EXPECT_TRUE(adapter.supportsFormat(".aif"));
+  EXPECT_TRUE(adapter.supportsFormat(".aifc"));
+  EXPECT_TRUE(adapter.supportsFormat(".caf"));
+  EXPECT_TRUE(adapter.supportsFormat(".au"));
+  EXPECT_TRUE(adapter.supportsFormat(".snd"));
   EXPECT_TRUE(adapter.supportsFormat(".ogg"));
   EXPECT_TRUE(adapter.supportsFormat(".oga"));
   EXPECT_TRUE(adapter.supportsFormat(".opus"));
   EXPECT_TRUE(adapter.supportsFormat(".spx"));
   EXPECT_TRUE(adapter.supportsFormat(".dsf"));
   EXPECT_TRUE(adapter.supportsFormat(".dff"));
+  EXPECT_TRUE(adapter.supportsFormat(".wsd"));
   EXPECT_TRUE(adapter.supportsFormat(".ape"));
   EXPECT_TRUE(adapter.supportsFormat(".wv"));
+  EXPECT_TRUE(adapter.supportsFormat(".tak"));
+  EXPECT_TRUE(adapter.supportsFormat(".tta"));
+  EXPECT_TRUE(adapter.supportsFormat(".shn"));
+  EXPECT_TRUE(adapter.supportsFormat(".mpc"));
   EXPECT_TRUE(adapter.supportsFormat(".wma"));
+  EXPECT_TRUE(adapter.supportsFormat(".asf"));
+  EXPECT_TRUE(adapter.supportsFormat(".mka"));
+  EXPECT_TRUE(adapter.supportsFormat(".weba"));
+  EXPECT_TRUE(adapter.supportsFormat(".webm"));
+  EXPECT_TRUE(adapter.supportsFormat(".ac3"));
+  EXPECT_TRUE(adapter.supportsFormat(".eac3"));
+  EXPECT_TRUE(adapter.supportsFormat(".dts"));
+  EXPECT_TRUE(adapter.supportsFormat(".mlp"));
+  EXPECT_TRUE(adapter.supportsFormat(".thd"));
   EXPECT_FALSE(adapter.supportsFormat(".txt"));
   EXPECT_FALSE(adapter.supportsFormat(".pdf"));
+  EXPECT_FALSE(adapter.supportsFormat(".jpg"));
+  EXPECT_FALSE(adapter.supportsFormat(".mkv"));
+  EXPECT_FALSE(adapter.supportsFormat(".avi"));
+}
+
+TEST_F(MetadataArtTest, AllowedFilterGroupsRestrictsSupportsFormat) {
+  adapters::TagLibMetadataAdapter adapter;
+  adapter.setAllowedFilterGroups({"FLAC", "OPUS"});
+  EXPECT_TRUE(adapter.supportsFormat(".flac"));
+  EXPECT_TRUE(adapter.supportsFormat(".opus"));
+  EXPECT_TRUE(adapter.supportsFormat(".cue"));
+  EXPECT_FALSE(adapter.supportsFormat(".mp3"));
+  EXPECT_FALSE(adapter.supportsFormat(".wav"));
+
+  adapter.setAllowedFilterGroups({});
+  EXPECT_TRUE(adapter.supportsFormat(".mp3"));
+  EXPECT_TRUE(adapter.supportsFormat(".wav"));
+}
+
+TEST_F(MetadataArtTest, ExtractRejectsZeroByteAndCorruptFiles) {
+  adapters::TagLibMetadataAdapter adapter;
+  fs::path emptyFlac = m_testDir / "empty.flac";
+  fs::path corruptMp3 = m_testDir / "corrupt.mp3";
+  fs::path corruptDsf = m_testDir / "corrupt.dsf";
+
+  writeDummyFile(emptyFlac, {});
+  writeDummyFile(corruptMp3, {'N', 'O', 'T', '_', 'A', 'U', 'D', 'I', 'O'});
+  writeDummyFile(corruptDsf, {'D', 'S', 'D', ' ', 0, 0, 0, 0});
+
+  EXPECT_FALSE(adapter.extract(emptyFlac.string()).has_value());
+  EXPECT_FALSE(adapter.extract(corruptMp3.string()).has_value());
+  EXPECT_FALSE(adapter.extract(corruptDsf.string()).has_value());
+}
+
+TEST_F(MetadataArtTest, AlbumIsLosslessCodecCoversAllLosslessFormats) {
+  EXPECT_TRUE(core::Album::isLosslessCodec("FLAC"));
+  EXPECT_TRUE(core::Album::isLosslessCodec("WAV"));
+  EXPECT_TRUE(core::Album::isLosslessCodec("ALAC"));
+  EXPECT_TRUE(core::Album::isLosslessCodec("AIFF"));
+  EXPECT_TRUE(core::Album::isLosslessCodec("APE"));
+  EXPECT_TRUE(core::Album::isLosslessCodec("WAVPACK"));
+  EXPECT_TRUE(core::Album::isLosslessCodec("TAK"));
+  EXPECT_TRUE(core::Album::isLosslessCodec("TTA"));
+  EXPECT_TRUE(core::Album::isLosslessCodec("SHN"));
+  EXPECT_TRUE(core::Album::isLosslessCodec("WMA LOSSLESS"));
+  EXPECT_TRUE(core::Album::isLosslessCodec("MLP"));
+  EXPECT_TRUE(core::Album::isLosslessCodec("TRUEHD"));
+  EXPECT_FALSE(core::Album::isLosslessCodec("MP3"));
+  EXPECT_FALSE(core::Album::isLosslessCodec("OPUS"));
+  EXPECT_FALSE(core::Album::isLosslessCodec("AAC"));
 }
 
 TEST_F(MetadataArtTest, DiscoversMixedCaseFolderArtwork) {
@@ -685,4 +774,43 @@ TEST_F(MetadataArtTest, PlayerServiceVirtualTrackSeekAndPosition) {
   // Track duration should report virtual track duration (180s), not full
   // container
   EXPECT_EQ(player.getDurationMs(), 180000u);
+}
+
+TEST_F(MetadataArtTest, CueSheetParserCompanionResolutionSupportsWiderFormats) {
+  fs::path albumDir = m_testDir / "cue_wider_album";
+  fs::create_directories(albumDir);
+
+  fs::path cafCompanion = albumDir / "HiRes_Live.caf";
+  writeDummyFile(cafCompanion, {1, 2, 3, 4});
+
+  fs::path cafCuePath = albumDir / "HiRes_Live.cue";
+  {
+    std::ofstream ofs(cafCuePath);
+    ofs << "FILE \"missing_source.wav\" WAVE\n"
+           "  TRACK 01 AUDIO\n"
+           "    TITLE \"Opening\"\n"
+           "    INDEX 01 00:00:00\n";
+  }
+
+  EXPECT_EQ(adapters::CueSheetParser::resolveAudioFile(cafCuePath.string(),
+                                                       "missing_source.wav"),
+            cafCompanion.string());
+
+  fs::path ttaDir = m_testDir / "cue_tta_album";
+  fs::create_directories(ttaDir);
+  fs::path ttaCompanion = ttaDir / "CDImage.tta";
+  writeDummyFile(ttaCompanion, {1, 2, 3, 4});
+
+  fs::path ttaCuePath = ttaDir / "CDImage.cue";
+  {
+    std::ofstream ofs(ttaCuePath);
+    ofs << "FILE \"CDImage.wav\" WAVE\n"
+           "  TRACK 01 AUDIO\n"
+           "    TITLE \"Track 01\"\n"
+           "    INDEX 01 00:00:00\n";
+  }
+
+  EXPECT_EQ(adapters::CueSheetParser::resolveAudioFile(ttaCuePath.string(),
+                                                       "CDImage.wav"),
+            ttaCompanion.string());
 }

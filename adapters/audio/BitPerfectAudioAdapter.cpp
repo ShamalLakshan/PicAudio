@@ -363,12 +363,9 @@ bool BitPerfectAudioEngine::load(const std::string &filePath) {
   m_impl->currentFilePath = filePath;
   PicAudioEngine::Track track{QString::fromStdString(physicalPath)};
 
-  // Read metadata & audio specs via AudioLoader reader
-  if (auto reader = m_impl->audioLoader->loadReaderForTrack(track);
-      reader.reader) {
-    if (!reader.reader->readTrack(reader.input.source, track)) {
-      std::cerr << "[BitPerfectAudioAdapter] Warning: failed to probe track metadata via AudioLoader.\n";
-    }
+  // Read metadata & audio specs via AudioLoader readers (with automatic fallback)
+  if (!m_impl->audioLoader->readTrackMetadata(track)) {
+    std::cerr << "[BitPerfectAudioAdapter] Warning: failed to probe track metadata via AudioLoader.\n";
   }
 
   m_impl->currentTrack = track;
