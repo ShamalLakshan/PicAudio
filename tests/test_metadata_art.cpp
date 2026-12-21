@@ -776,6 +776,62 @@ TEST_F(MetadataArtTest, PlayerServiceVirtualTrackSeekAndPosition) {
   EXPECT_EQ(player.getDurationMs(), 180000u);
 }
 
+TEST_F(MetadataArtTest, PlayerServiceNativeVirtualTrackNoDoubleOffset) {
+  struct NativeVirtualMockEngine : public tests::MockAudioEnginePort {
+    uint64_t m_loadedStartMs{0};
+    uint64_t m_loadedDurationMs{0};
+    int m_seekCalls{0};
+
+    bool supportsNativeVirtualTracks() const override { return true; }
+    bool load(const std::string &filePath, uint64_t startTimeMs,
+              uint64_t durationMs) override {
+      m_loadedFilePath = filePath;
+      m_loadedStartMs = startTimeMs;
+      m_loadedDurationMs = durationMs;
+      m_positionMs = 0;
+      return true;
+    }
+    bool seek(uint64_t positionMs) override {
+      ++m_seekCalls;
+      return tests::MockAudioEnginePort::seek(positionMs);
+    }
+  };
+
+  auto mockAudio = std::make_shared<NativeVirtualMockEngine>();
+  core::PlayerService player(mockAudio);
+
+  core::Track track3;
+  track3.id = "cue_trk_3";
+  track3.filePath = "/music/album.flac#cue:3";
+  track3.title = "Third Track";
+  track3.isVirtualTrack = true;
+  track3.startTimeMs = 120000;
+  track3.endTimeMs = 300000;
+  track3.durationMs = 180000;
+
+  player.play(track3);
+
+  EXPECT_EQ(mockAudio->m_loadedFilePath, track3.filePath);
+  EXPECT_EQ(mockAudio->m_loadedStartMs, 120000u);
+  EXPECT_EQ(mockAudio->m_loadedDurationMs, 180000u);
+  EXPECT_EQ(mockAudio->m_seekCalls, 0);
+  EXPECT_EQ(player.getPositionMs(), 0u);
+  EXPECT_EQ(player.getDurationMs(), 180000u);
+
+  // Seek and position queries remain track-relative without double-offsetting
+  player.seek(30000);
+  EXPECT_EQ(mockAudio->m_positionMs, 30000u);
+  mockAudio->m_positionMs = 45000;
+  EXPECT_EQ(player.getPositionMs(), 45000u);
+
+  // Session restore passes relative position without adding startTimeMs
+  mockAudio->m_seekCalls = 0;
+  player.restoreSession(track3, 15000, {}, {}, 0, {}, true);
+  EXPECT_EQ(mockAudio->m_loadedStartMs, 120000u);
+  EXPECT_EQ(mockAudio->m_seekCalls, 1);
+  EXPECT_EQ(mockAudio->m_positionMs, 15000u);
+}
+
 TEST_F(MetadataArtTest, CueSheetParserCompanionResolutionSupportsWiderFormats) {
   fs::path albumDir = m_testDir / "cue_wider_album";
   fs::create_directories(albumDir);

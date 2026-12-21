@@ -350,13 +350,21 @@ bool BitPerfectAudioEngine::initialize(uint32_t sampleRate, uint8_t channels) {
 }
 
 bool BitPerfectAudioEngine::load(const std::string &filePath) {
+  return load(filePath, 0, 0);
+}
+
+bool BitPerfectAudioEngine::supportsNativeVirtualTracks() const { return true; }
+
+bool BitPerfectAudioEngine::load(const std::string &filePath,
+                                 uint64_t startTimeMs, uint64_t durationMs) {
   if (!m_impl || !m_impl->playerController) {
     return false;
   }
 
   std::string physicalPath = filePath;
   auto cuePos = physicalPath.find("#cue:");
-  if (cuePos != std::string::npos) {
+  const bool isCueTrack = (cuePos != std::string::npos);
+  if (isCueTrack) {
     physicalPath = physicalPath.substr(0, cuePos);
   }
 
@@ -366,6 +374,15 @@ bool BitPerfectAudioEngine::load(const std::string &filePath) {
   // Read metadata & audio specs via AudioLoader readers (with automatic fallback)
   if (!m_impl->audioLoader->readTrackMetadata(track)) {
     std::cerr << "[BitPerfectAudioAdapter] Warning: failed to probe track metadata via AudioLoader.\n";
+  }
+
+  if (isCueTrack || startTimeMs > 0) {
+    track.setOffset(startTimeMs);
+    if (durationMs > 0) {
+      track.setDuration(durationMs);
+    } else if (track.duration() > startTimeMs) {
+      track.setDuration(track.duration() - startTimeMs);
+    }
   }
 
   m_impl->currentTrack = track;

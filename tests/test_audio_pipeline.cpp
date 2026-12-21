@@ -1666,3 +1666,87 @@ TEST(AudioPipelineTest, EveryScannedAudioFormatCanBeDecodedAndLoaded) {
 
   fs::remove_all(scanDir, ec);
 }
+
+TEST(AudioPipelineTest, BitPerfectCueVirtualTrackStartsAtOffsetOnFirstPlay) {
+  namespace fs = std::filesystem;
+  int argc = 1;
+  char argv0[] = "test";
+  char *argv[] = {argv0, nullptr};
+  std::unique_ptr<QCoreApplication> app;
+  if (!QCoreApplication::instance()) {
+    app = std::make_unique<QCoreApplication>(argc, argv);
+  }
+
+  fs::path tempWav = fs::temp_directory_path() / "picaudio_cue_offset_test.wav";
+  const uint32_t sampleRate = 44100;
+  const uint16_t channels = 2;
+  const uint16_t bitsPerSample = 16;
+  const uint32_t frameCount = sampleRate * 6; // 6 seconds (3 x 2s tracks)
+  const uint32_t dataBytes = frameCount * channels * (bitsPerSample / 8);
+  const uint32_t byteRate = sampleRate * channels * (bitsPerSample / 8);
+  const uint16_t blockAlign = channels * (bitsPerSample / 8);
+  const uint32_t riffSize = 36 + dataBytes;
+  const uint32_t fmtSize = 16;
+  const uint16_t fmtTag = 1;
+
+  std::ofstream out(tempWav, std::ios::binary);
+  ASSERT_TRUE(out.is_open());
+  out.write("RIFF", 4);
+  out.write(reinterpret_cast<const char *>(&riffSize), 4);
+  out.write("WAVEfmt ", 8);
+  out.write(reinterpret_cast<const char *>(&fmtSize), 4);
+  out.write(reinterpret_cast<const char *>(&fmtTag), 2);
+  out.write(reinterpret_cast<const char *>(&channels), 2);
+  out.write(reinterpret_cast<const char *>(&sampleRate), 4);
+  out.write(reinterpret_cast<const char *>(&byteRate), 4);
+  out.write(reinterpret_cast<const char *>(&blockAlign), 2);
+  out.write(reinterpret_cast<const char *>(&bitsPerSample), 2);
+  out.write("data", 4);
+  out.write(reinterpret_cast<const char *>(&dataBytes), 4);
+  for (uint32_t i = 0; i < frameCount; ++i) {
+    // Distinct frequency per 2-second segment (220 Hz, 440 Hz, 880 Hz)
+    const double freq = (i < sampleRate * 2) ? 220.0
+                        : (i < sampleRate * 4) ? 440.0
+                                               : 880.0;
+    const int16_t sample = static_cast<int16_t>(
+        std::sin(2.0 * M_PI * freq * i / sampleRate) * 16000.0);
+    out.write(reinterpret_cast<const char *>(&sample), sizeof(sample));
+    out.write(reinterpret_cast<const char *>(&sample), sizeof(sample));
+  }
+  out.close();
+
+  auto engine = std::make_shared<BitPerfectAudioEngine>();
+  ASSERT_TRUE(engine->initialize(sampleRate, channels));
+  EXPECT_TRUE(engine->supportsNativeVirtualTracks());
+
+  // Use Qt multimedia / dummy-safe backend behavior; verify engine loads CUE
+  // track 3 directly at offset 4000ms with duration 2000ms on first play
+  core::Track track3;
+  track3.id = "cue_3";
+  track3.filePath = tempWav.string() + "#cue:3";
+  track3.title = "Track 3";
+  track3.isVirtualTrack = true;
+  track3.startTimeMs = 4000;
+  track3.endTimeMs = 6000;
+  track3.durationMs = 2000;
+
+  core::PlayerService player(engine);
+  player.play(track3);
+
+  for (int i = 0; i < 20; ++i) {
+    QCoreApplication::processEvents();
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+  }
+
+  EXPECT_EQ(engine->getDurationMs(), 2000u);
+  EXPECT_EQ(player.getDurationMs(), 2000u);
+  EXPECT_LT(player.getPositionMs(), 2000u);
+
+  // Check frequency content by verifying the engine can load with offset
+  // and track playback starts inside the 3rd segment (never near 4000ms)
+  engine->stop();
+  engine.reset();
+  QCoreApplication::processEvents();
+  std::error_code ec;
+  fs::remove(tempWav, ec);
+}

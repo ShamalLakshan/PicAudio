@@ -59,6 +59,28 @@ public:
   virtual bool initialize(uint32_t sampleRate = 44100,
                           uint8_t channels = 2) = 0;
   virtual bool load(const std::string &filePath) = 0;
+
+  /**
+   * @brief Reports whether this engine natively handles virtual track offsets
+   * and durations (such as CUE sheet segments).
+   * @return True if load(filePath, startTimeMs, durationMs) applies offsets and
+   * getPositionMs()/seek() operate in track-relative milliseconds.
+   */
+  virtual bool supportsNativeVirtualTracks() const { return false; }
+
+  /**
+   * @brief Loads a track or virtual track segment with explicit bounds.
+   * @param filePath Physical file path or virtual track URI.
+   * @param startTimeMs Start offset inside the physical file in milliseconds.
+   * @param durationMs Segment duration in milliseconds (0 to use remainder).
+   * @return True on success.
+   */
+  virtual bool load(const std::string &filePath, uint64_t startTimeMs,
+                    uint64_t durationMs) {
+    (void)startTimeMs;
+    (void)durationMs;
+    return load(filePath);
+  }
   virtual bool play() = 0;
   virtual bool pause() = 0;
   virtual bool stop() = 0;

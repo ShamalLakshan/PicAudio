@@ -38,6 +38,9 @@ public:
   // Lifecycle & Playback Controls
   bool initialize(uint32_t sampleRate = 44100, uint8_t channels = 2) override;
   bool load(const std::string &filePath) override;
+  bool supportsNativeVirtualTracks() const override;
+  bool load(const std::string &filePath, uint64_t startTimeMs,
+            uint64_t durationMs) override;
   bool play() override;
   bool pause() override;
   bool stop() override;
