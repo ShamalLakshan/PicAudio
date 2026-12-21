@@ -201,7 +201,7 @@ void QtBridge::loadSettings() {
   m_showRemainingTime = s.value("playback/showRemainingTime", false).toBool();
   m_volumeLocked = s.value("playback/volumeLocked", false).toBool();
 
-  // Queue & Ergonomics
+  // Queue
   m_doubleClickAction =
       s.value("playback/doubleClickAction", "Play Now").toString();
   m_middleClickAction =
@@ -320,21 +320,10 @@ void QtBridge::loadSettings() {
   }
 
   // Metadata & Scrobbling
-  m_lastfmEnabled = s.value("metadata/lastfmEnabled", false).toBool();
-  m_lastfmUsername = s.value("metadata/lastfmUsername", "").toString();
-  m_lastfmSessionKey = s.value("metadata/lastfmSessionKey", "").toString();
-  m_listenbrainzEnabled =
-      s.value("metadata/listenbrainzEnabled", false).toBool();
-  m_listenbrainzToken = s.value("metadata/listenbrainzToken", "").toString();
-  m_listenbrainzApiUrl =
-      s.value("metadata/listenbrainzApiUrl", "https://api.listenbrainz.org/1/")
-          .toString();
   m_scrobbleThresholdPercent =
       s.value("metadata/scrobbleThresholdPercent", 50).toInt();
   m_scrobbleThresholdTimeSec =
       s.value("metadata/scrobbleThresholdTimeSec", 240).toInt();
-  m_offlineScrobbleCache =
-      s.value("metadata/offlineScrobbleCache", true).toBool();
   m_lyricsProviderOrder =
       s.value("metadata/lyricsProviderOrder", "Local .lrc sidecar first")
           .toString();
@@ -366,7 +355,7 @@ void QtBridge::saveSettings() {
   s.setValue("playback/showRemainingTime", m_showRemainingTime);
   s.setValue("playback/volumeLocked", m_volumeLocked);
 
-  // Queue & Ergonomics
+  // Queue
   s.setValue("playback/doubleClickAction", m_doubleClickAction);
   s.setValue("playback/middleClickAction", m_middleClickAction);
   s.setValue("playback/queueAutoFillMode", m_queueAutoFillMode);
@@ -431,15 +420,8 @@ void QtBridge::saveSettings() {
   }
 
   // Metadata & Scrobbling
-  s.setValue("metadata/lastfmEnabled", m_lastfmEnabled);
-  s.setValue("metadata/lastfmUsername", m_lastfmUsername);
-  s.setValue("metadata/lastfmSessionKey", m_lastfmSessionKey);
-  s.setValue("metadata/listenbrainzEnabled", m_listenbrainzEnabled);
-  s.setValue("metadata/listenbrainzToken", m_listenbrainzToken);
-  s.setValue("metadata/listenbrainzApiUrl", m_listenbrainzApiUrl);
   s.setValue("metadata/scrobbleThresholdPercent", m_scrobbleThresholdPercent);
   s.setValue("metadata/scrobbleThresholdTimeSec", m_scrobbleThresholdTimeSec);
-  s.setValue("metadata/offlineScrobbleCache", m_offlineScrobbleCache);
   s.setValue("metadata/lyricsProviderOrder", m_lyricsProviderOrder);
   s.setValue("metadata/autoFetchLyrics", m_autoFetchLyrics);
   s.setValue("metadata/fetchArtistImagesOnline", m_fetchArtistImagesOnline);
@@ -481,18 +463,46 @@ void QtBridge::setupPositionTimer() {
         }
       }
 
-      // Listening Statistics & Scrobble threshold (Phase 4 / Issue #49)
+      // Listening statistics & scrobble threshold
       m_currentTrackListenMs += 250;
+      if (m_pluginManager) {
+        m_pluginManager->routePositionChanged(
+            realPos, static_cast<uint64_t>(std::max<qint64>(0, m_durationMs)));
+      }
       if (!m_hasScrobbledCurrentTrack && curOpt.has_value()) {
-        bool halfDuration =
-            (m_durationMs > 0 && m_positionMs >= (m_durationMs / 2));
-        bool fourMinutes =
-            (m_positionMs >= 240000 || m_currentTrackListenMs >= 240000);
-        if (halfDuration || fourMinutes) {
+        const qint64 pct = std::clamp(m_scrobbleThresholdPercent, 10, 100);
+        const qint64 thresholdMs =
+            std::max<qint64>(1000, m_scrobbleThresholdTimeSec * 1000LL);
+        const bool pctReached =
+            (m_durationMs > 0 && m_positionMs >= (m_durationMs * pct) / 100);
+        const bool timeReached =
+            (m_positionMs >= thresholdMs ||
+             m_currentTrackListenMs >= thresholdMs);
+        if (pctReached || timeReached) {
           m_hasScrobbledCurrentTrack = true;
-          m_library.recordTrackPlayed(
-              curOpt->id,
-              static_cast<uint64_t>(QDateTime::currentSecsSinceEpoch()));
+          const uint64_t ts =
+              static_cast<uint64_t>(QDateTime::currentSecsSinceEpoch());
+          m_library.recordTrackPlayed(curOpt->id, ts);
+          if (m_pluginManager) {
+            PicAudioTrackInfo info{};
+            info.struct_size = sizeof(PicAudioTrackInfo);
+            info.id = curOpt->id.c_str();
+            info.title = curOpt->title.c_str();
+            info.artist = curOpt->artist.c_str();
+            info.album = curOpt->album.c_str();
+            info.album_artist = curOpt->albumArtist.c_str();
+            info.genre = curOpt->genre.c_str();
+            info.file_path = curOpt->filePath.c_str();
+            info.year = curOpt->year;
+            info.track_number = curOpt->trackNumber;
+            info.disc_number = curOpt->discNumber;
+            info.sample_rate = curOpt->sampleRate;
+            info.bitrate = curOpt->bitrate;
+            info.bit_depth = curOpt->bitDepth;
+            info.channels = static_cast<uint8_t>(curOpt->channels);
+            info.duration_ms = curOpt->durationMs;
+            m_pluginManager->routeTrackScrobbled(info, ts);
+          }
           emit ratingsChanged();
           refreshHistory();
         }
@@ -514,48 +524,63 @@ void QtBridge::setupPositionTimer() {
 
 void QtBridge::setupVisualizerTimer() {
   m_visualizerTimer = new QTimer(this);
-  m_visualizerTimer->setInterval(33); // ~30-60 FPS smooth updates
+  m_visualizerTimer->setInterval(33); // ~30 Hz update timer
   connect(m_visualizerTimer, &QTimer::timeout, this,
           &QtBridge::updateVisualizerData);
   m_visualizerTimer->start();
 }
 
 void QtBridge::updateVisualizerData() {
-  if (m_pluginManager) {
-    float pluginBands[36];
-    size_t count = m_pluginManager->getFrequencyBands(pluginBands, 36);
+  constexpr size_t kBandCount = 48;
+  std::vector<float> bands;
+
+  if (m_pluginManager && !m_pluginManager->activeVisualizerId().isEmpty()) {
+    float pluginBands[kBandCount]{};
+    const size_t count =
+        m_pluginManager->getFrequencyBands(pluginBands, kBandCount);
     if (count > 0) {
-      m_visualizerBands.clear();
-      m_visualizerBands.reserve(static_cast<qsizetype>(count));
-      for (size_t i = 0; i < count; ++i) {
-        m_visualizerBands.append(pluginBands[i]);
-      }
-      auto wave = m_player.getWaveformSamples(64);
-      m_visualizerWaveform.clear();
-      m_visualizerWaveform.reserve(static_cast<qsizetype>(wave.size()));
-      for (float w : wave) {
-        m_visualizerWaveform.append(w);
-      }
-      m_visualizerLevel = m_player.getAudioLevel();
-      emit visualizerDataChanged();
-      return;
+      bands.assign(pluginBands, pluginBands + count);
     }
   }
 
-  auto bands = m_player.getFrequencyBands(36);
-  auto wave = m_player.getWaveformSamples(64);
-  float level = m_player.getAudioLevel();
+  if (bands.empty()) {
+    bands = m_player.getFrequencyBands(kBandCount);
+  }
 
-  bool hasEnergy = (level > 0.001f);
-  if (!hasEnergy && !m_isPlaying && m_visualizerLevel < 0.001f &&
-      m_visualizerBands.isEmpty()) {
+  auto wave = m_player.getWaveformSamples(96);
+  const float level = m_player.getAudioLevel();
+
+  const bool hasEnergy = (level > 0.001f);
+  bool hasPeakEnergy = false;
+  for (float p : m_visualizerPeakState) {
+    if (p > 0.005f) {
+      hasPeakEnergy = true;
+      break;
+    }
+  }
+  if (!hasEnergy && !hasPeakEnergy && !m_isPlaying &&
+      m_visualizerLevel < 0.001f && m_visualizerBands.isEmpty()) {
     return;
   }
 
+  // Update peak-hold caps with slow gravity decay
+  if (m_visualizerPeakState.size() != bands.size()) {
+    m_visualizerPeakState.assign(bands.size(), 0.0f);
+  }
   m_visualizerBands.clear();
+  m_visualizerPeaks.clear();
   m_visualizerBands.reserve(static_cast<qsizetype>(bands.size()));
-  for (float b : bands) {
-    m_visualizerBands.append(b);
+  m_visualizerPeaks.reserve(static_cast<qsizetype>(bands.size()));
+  for (size_t i = 0; i < bands.size(); ++i) {
+    const float val = std::clamp(bands[i], 0.0f, 1.0f);
+    float &peak = m_visualizerPeakState[i];
+    if (val >= peak) {
+      peak = val;
+    } else {
+      peak = std::max(0.0f, peak - 0.016f);
+    }
+    m_visualizerBands.append(val);
+    m_visualizerPeaks.append(peak);
   }
 
   m_visualizerWaveform.clear();
@@ -575,33 +600,64 @@ int QtBridge::visualizerStyle() const {
 }
 
 void QtBridge::setVisualizerStyle(int style) {
-  if (style != visualizerStyle()) {
+  const int clamped = std::clamp(style, 0, 3);
+  if (clamped != visualizerStyle()) {
     QSettings s(QStringLiteral("PicAudio"), QStringLiteral("PicAudio"));
-    s.setValue(QStringLiteral("visualizer/style"), style);
+    s.setValue(QStringLiteral("visualizer/style"), clamped);
     emit visualizerStyleChanged();
   }
 }
 
+QString QtBridge::activeVisualizerId() const {
+  return m_pluginManager ? m_pluginManager->activeVisualizerId() : QString();
+}
+
+void QtBridge::setActiveVisualizerId(const QString &pluginId) {
+  if (m_pluginManager) {
+    m_pluginManager->setActiveVisualizerId(pluginId);
+  }
+}
+
+QVariantList QtBridge::getAvailableVisualizers() const {
+  QVariantList list;
+  QVariantMap builtIn;
+  builtIn[QStringLiteral("id")] = QString();
+  builtIn[QStringLiteral("name")] = QStringLiteral("Built-in Spectrum");
+  list.append(builtIn);
+
+  if (m_pluginManager) {
+    for (const auto &p : m_pluginManager->getVisualizerPlugins()) {
+      QVariantMap entry;
+      entry[QStringLiteral("id")] = p.id;
+      entry[QStringLiteral("name")] = p.name;
+      list.append(entry);
+    }
+  }
+  return list;
+}
+
 QString QtBridge::activeVisualizerName() const {
   if (m_pluginManager) {
-    const auto plugins = m_pluginManager->getDiscoveredPlugins();
-    for (const auto &p : plugins) {
-      if (p.loaded && p.enabled &&
-          p.capabilities.contains(QStringLiteral("visualizer"))) {
-        return p.name;
+    const QString activeId = m_pluginManager->activeVisualizerId();
+    if (!activeId.isEmpty()) {
+      for (const auto &p : m_pluginManager->getVisualizerPlugins()) {
+        if (p.id == activeId) {
+          return p.name;
+        }
       }
     }
   }
-  return QStringLiteral("Internal Spectrum");
+  return QStringLiteral("Built-in Spectrum");
 }
 
 bool QtBridge::hasActiveVisualizerPlugin() const {
   if (m_pluginManager) {
-    const auto plugins = m_pluginManager->getDiscoveredPlugins();
-    for (const auto &p : plugins) {
-      if (p.loaded && p.enabled &&
-          p.capabilities.contains(QStringLiteral("visualizer"))) {
-        return true;
+    const QString activeId = m_pluginManager->activeVisualizerId();
+    if (!activeId.isEmpty()) {
+      for (const auto &p : m_pluginManager->getVisualizerPlugins()) {
+        if (p.id == activeId) {
+          return true;
+        }
       }
     }
   }
@@ -856,6 +912,9 @@ void QtBridge::scanDirectory(const QString &folderPath) {
               QString("Scan complete: %1 tracks indexed").arg(count);
           emit scanningChanged();
           emit scanFinished(static_cast<int>(count));
+          if (m_pluginManager) {
+            m_pluginManager->routeScanCompleted(count);
+          }
         },
         Qt::QueuedConnection);
   }).detach();
@@ -1656,20 +1715,25 @@ void QtBridge::updatePlaybackState(const core::Track &track) {
   refreshHistory();
 
   if (m_pluginManager) {
-    picaudio::plugin::PicAudioTrackInfo info{};
+    PicAudioTrackInfo info{};
+    info.struct_size = sizeof(PicAudioTrackInfo);
     info.id = track.id.c_str();
     info.title = track.title.c_str();
     info.artist = track.artist.c_str();
     info.album = track.album.c_str();
-    info.albumArtist = track.artist.c_str();
+    info.album_artist = track.albumArtist.c_str();
     info.genre = track.genre.c_str();
+    info.file_path = track.filePath.c_str();
     info.year = track.year;
-    info.trackNumber = track.trackNumber;
-    info.durationMs = track.durationMs;
-    info.filePath = track.filePath.c_str();
+    info.track_number = track.trackNumber;
+    info.disc_number = track.discNumber;
+    info.sample_rate = track.sampleRate;
+    info.bitrate = track.bitrate;
+    info.bit_depth = track.bitDepth;
+    info.channels = static_cast<uint8_t>(track.channels);
+    info.duration_ms = track.durationMs;
     m_pluginManager->routeTrackStarted(info);
-    m_pluginManager->routePlaybackStateChanged(
-        picaudio::plugin::PicAudioPlaybackState::Playing);
+    m_pluginManager->routePlaybackStateChanged(PICAUDIO_STATE_PLAYING);
   }
 }
 
@@ -1679,14 +1743,12 @@ void QtBridge::togglePlayPause() {
   if (m_isPlaying) {
     m_positionTimer->start();
     if (m_pluginManager) {
-      m_pluginManager->routePlaybackStateChanged(
-          picaudio::plugin::PicAudioPlaybackState::Playing);
+      m_pluginManager->routePlaybackStateChanged(PICAUDIO_STATE_PLAYING);
     }
   } else {
     m_positionTimer->stop();
     if (m_pluginManager) {
-      m_pluginManager->routePlaybackStateChanged(
-          picaudio::plugin::PicAudioPlaybackState::Paused);
+      m_pluginManager->routePlaybackStateChanged(PICAUDIO_STATE_PAUSED);
     }
   }
   emit playbackChanged();
@@ -1708,8 +1770,7 @@ void QtBridge::stop() {
   m_activeLyricIndex = -1;
   m_positionTimer->stop();
   if (m_pluginManager) {
-    m_pluginManager->routePlaybackStateChanged(
-        picaudio::plugin::PicAudioPlaybackState::Stopped);
+    m_pluginManager->routePlaybackStateChanged(PICAUDIO_STATE_STOPPED);
   }
   emit playbackChanged();
   emit positionChanged();
@@ -1750,6 +1811,9 @@ void QtBridge::seek(qint64 posMs) {
   m_positionMs = std::clamp(posMs, qint64(0), maxPos);
   m_positionStr = formatTime(m_positionMs);
   m_player.seek(static_cast<uint64_t>(m_positionMs));
+  if (m_pluginManager) {
+    m_pluginManager->routeTrackSeeked(static_cast<uint64_t>(m_positionMs));
+  }
   emit positionChanged();
   updateActiveLyricIndex();
 }
@@ -4712,54 +4776,6 @@ void QtBridge::showToast(const QString &message, const QString &type) {
   emit toastRequested(message, type);
 }
 
-void QtBridge::setLastfmEnabled(bool enable) {
-  if (m_lastfmEnabled != enable) {
-    m_lastfmEnabled = enable;
-    saveSettings();
-    emit metadataSettingsChanged();
-  }
-}
-
-void QtBridge::setLastfmUsername(const QString &user) {
-  if (m_lastfmUsername != user) {
-    m_lastfmUsername = user;
-    saveSettings();
-    emit metadataSettingsChanged();
-  }
-}
-
-void QtBridge::setLastfmSessionKey(const QString &key) {
-  if (m_lastfmSessionKey != key) {
-    m_lastfmSessionKey = key;
-    saveSettings();
-    emit metadataSettingsChanged();
-  }
-}
-
-void QtBridge::setListenbrainzEnabled(bool enable) {
-  if (m_listenbrainzEnabled != enable) {
-    m_listenbrainzEnabled = enable;
-    saveSettings();
-    emit metadataSettingsChanged();
-  }
-}
-
-void QtBridge::setListenbrainzToken(const QString &token) {
-  if (m_listenbrainzToken != token) {
-    m_listenbrainzToken = token;
-    saveSettings();
-    emit metadataSettingsChanged();
-  }
-}
-
-void QtBridge::setListenbrainzApiUrl(const QString &url) {
-  if (m_listenbrainzApiUrl != url) {
-    m_listenbrainzApiUrl = url;
-    saveSettings();
-    emit metadataSettingsChanged();
-  }
-}
-
 void QtBridge::setScrobbleThresholdPercent(int percent) {
   if (m_scrobbleThresholdPercent != percent) {
     m_scrobbleThresholdPercent = percent;
@@ -4771,14 +4787,6 @@ void QtBridge::setScrobbleThresholdPercent(int percent) {
 void QtBridge::setScrobbleThresholdTimeSec(int sec) {
   if (m_scrobbleThresholdTimeSec != sec) {
     m_scrobbleThresholdTimeSec = sec;
-    saveSettings();
-    emit metadataSettingsChanged();
-  }
-}
-
-void QtBridge::setOfflineScrobbleCache(bool enable) {
-  if (m_offlineScrobbleCache != enable) {
-    m_offlineScrobbleCache = enable;
     saveSettings();
     emit metadataSettingsChanged();
   }
@@ -4893,13 +4901,9 @@ void QtBridge::exportDiagnosticsReport(const QString &targetFilePath) {
     out << "Auto-scan on Startup: "
         << (m_autoScanOnStartup ? "Enabled" : "Disabled") << "\n\n";
 
-    out << "[Scrobbling & Services]\n";
-    out << "Last.fm Scrobbling: " << (m_lastfmEnabled ? "Enabled" : "Disabled")
-        << " (User: " << m_lastfmUsername << ")\n";
-    out << "ListenBrainz Scrobbling: "
-        << (m_listenbrainzEnabled ? "Enabled" : "Disabled") << "\n";
-    out << "Offline Scrobble Cache: "
-        << (m_offlineScrobbleCache ? "Enabled" : "Disabled") << "\n";
+    out << "[Metadata & Lyrics]\n";
+    out << "Scrobble Threshold: " << m_scrobbleThresholdPercent << "% / "
+        << m_scrobbleThresholdTimeSec << "s\n";
     out << "Lyrics Provider Order: " << m_lyricsProviderOrder << "\n";
     out << "Auto-fetch Lyrics: " << (m_autoFetchLyrics ? "Enabled" : "Disabled")
         << "\n\n";
@@ -5010,16 +5014,9 @@ void QtBridge::resetAllSettingsToDefaults() {
     hk.currentSequence = hk.defaultSequence;
   }
 
-  // Metadata & Scrobbling defaults
-  m_lastfmEnabled = false;
-  m_lastfmUsername = "";
-  m_lastfmSessionKey = "";
-  m_listenbrainzEnabled = false;
-  m_listenbrainzToken = "";
-  m_listenbrainzApiUrl = "https://api.listenbrainz.org/1/";
+  // Metadata & Play Threshold defaults
   m_scrobbleThresholdPercent = 50;
   m_scrobbleThresholdTimeSec = 240;
-  m_offlineScrobbleCache = true;
   m_lyricsProviderOrder = "Local .lrc sidecar first";
   m_autoFetchLyrics = true;
 
@@ -5769,17 +5766,7 @@ void QtBridge::loadLyricsForTrack(const QString &filePath) {
     return;
   }
 
-  // Try dynamic plugin lyrics provider (Issue #29)
-  if (m_pluginManager) {
-    std::string pluginLyrics = m_pluginManager->routeFetchLyrics(
-        m_currentArtist.toStdString(), m_currentTrackTitle.toStdString());
-    if (!pluginLyrics.empty()) {
-      parseLrcContent(QString::fromUtf8(pluginLyrics.c_str()));
-      return;
-    }
-  }
-
-  // No lyrics found
+  // Clear lyrics while checking async plugin providers
   m_hasLyrics = false;
   m_isLyricsSynchronized = false;
   m_currentLyrics = "";
@@ -5788,6 +5775,38 @@ void QtBridge::loadLyricsForTrack(const QString &filePath) {
   m_activeLyricIndex = -1;
   emit lyricsChanged();
   emit activeLyricIndexChanged();
+
+  const uint64_t reqGen = ++m_lyricsRequestGen;
+  if (m_pluginManager) {
+    const std::string artist = m_currentArtist.toStdString();
+    const std::string title = m_currentTrackTitle.toStdString();
+    const std::string album = m_currentAlbum.toStdString();
+    const std::string file = filePath.toStdString();
+    const uint64_t durMs = static_cast<uint64_t>(std::max<qint64>(0, m_durationMs));
+    adapters::PluginManager *pm = m_pluginManager;
+    std::thread([this, pm, reqGen, artist, title, album, file, durMs]() {
+      PicAudioTrackInfo info{};
+      info.struct_size = sizeof(PicAudioTrackInfo);
+      info.title = title.c_str();
+      info.artist = artist.c_str();
+      info.album = album.c_str();
+      info.file_path = file.c_str();
+      info.duration_ms = durMs;
+      std::string pluginLyrics = pm->routeFetchLyrics(info);
+      if (pluginLyrics.empty()) {
+        return;
+      }
+      QMetaObject::invokeMethod(
+          this,
+          [this, reqGen, pluginLyrics = std::move(pluginLyrics)]() {
+            if (reqGen != m_lyricsRequestGen) {
+              return; // Stale result from a previous track
+            }
+            parseLrcContent(QString::fromUtf8(pluginLyrics.c_str()));
+          },
+          Qt::QueuedConnection);
+    }).detach();
+  }
 }
 
 void QtBridge::parseLrcContent(const QString &content) {
@@ -5951,7 +5970,12 @@ QVariantList QtBridge::getDiscoveredPlugins() const {
     map[QStringLiteral("targetApiVersion")] = p.targetApiVersion;
     map[QStringLiteral("capabilities")] = p.capabilities;
     map[QStringLiteral("directory")] = p.directory;
+    map[QStringLiteral("dataDir")] = p.dataDirectory;
+    map[QStringLiteral("configDir")] = p.configDirectory;
     map[QStringLiteral("libraryPath")] = p.libraryPath;
+    map[QStringLiteral("hasSettings")] = p.hasSettings;
+    map[QStringLiteral("hasWindow")] = p.hasWindow;
+    map[QStringLiteral("windowVisible")] = p.windowVisible;
     map[QStringLiteral("enabled")] = p.enabled;
     map[QStringLiteral("loaded")] = p.loaded;
     map[QStringLiteral("isPendingRemoval")] = p.isPendingRemoval;
@@ -6085,10 +6109,19 @@ QVariantMap QtBridge::getPluginDetails(const QString &pluginId) const {
       map[QStringLiteral("targetApiVersion")] = p.targetApiVersion;
       map[QStringLiteral("capabilities")] = p.capabilities;
       map[QStringLiteral("directory")] = p.directory;
+      map[QStringLiteral("dataDir")] = p.dataDirectory;
+      map[QStringLiteral("configDir")] = p.configDirectory;
       map[QStringLiteral("libraryPath")] = p.libraryPath;
+      map[QStringLiteral("hasSettings")] = p.hasSettings;
+      map[QStringLiteral("hasWindow")] = p.hasWindow;
+      map[QStringLiteral("windowVisible")] = p.windowVisible;
       map[QStringLiteral("enabled")] = p.enabled;
       map[QStringLiteral("loaded")] = p.loaded;
+      map[QStringLiteral("isPendingRemoval")] = p.isPendingRemoval;
       map[QStringLiteral("loadError")] = p.loadError;
+      map[QStringLiteral("isCompatible")] =
+          p.loadError.isEmpty() ||
+          !p.loadError.contains(QStringLiteral("Incompatible"));
 
       QVariantList actionsList;
       for (const auto &act : p.customActions) {
@@ -6135,6 +6168,36 @@ bool QtBridge::isPluginWindowVisible(const QString &pluginId) const {
     return false;
   }
   return m_pluginManager->isPluginWindowVisible(pluginId);
+}
+
+QVariantList QtBridge::getPluginSettings(const QString &pluginId) const {
+  QVariantList list;
+  if (!m_pluginManager) {
+    return list;
+  }
+  const auto fields = m_pluginManager->getPluginSettings(pluginId);
+  for (const auto &f : fields) {
+    QVariantMap m;
+    m[QStringLiteral("key")] = f.key;
+    m[QStringLiteral("label")] = f.label;
+    m[QStringLiteral("description")] = f.description;
+    m[QStringLiteral("defaultValue")] = f.defaultValue;
+    m[QStringLiteral("optionsCsv")] = f.optionsCsv;
+    m[QStringLiteral("minVal")] = f.minVal;
+    m[QStringLiteral("maxVal")] = f.maxVal;
+    m[QStringLiteral("type")] = static_cast<int>(f.type);
+    m[QStringLiteral("value")] = f.currentValue;
+    list.append(m);
+  }
+  return list;
+}
+
+bool QtBridge::setPluginSetting(const QString &pluginId, const QString &key,
+                                const QString &value) {
+  if (!m_pluginManager) {
+    return false;
+  }
+  return m_pluginManager->setPluginSetting(pluginId, key, value);
 }
 
 bool QtBridge::isEqEnabled() const { return m_player.isEqEnabled(); }

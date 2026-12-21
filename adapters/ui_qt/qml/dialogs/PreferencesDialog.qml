@@ -17,12 +17,108 @@ Dialog {
     property int activeCategory: 1 // default to Themes & Appearance
     property var discoveredPluginsList: []
     property var selectedPluginDetail: null
+    property var selectedPluginSettings: []
+    property var selectedPluginReadonlyValues: ({})
+    property var pluginSettingDrafts: ({})
+    property bool pluginSettingsDirty: false
+    property bool pluginSettingsSavedNotice: false
     property var pluginToRemove: null
     signal requestLibraryHealth()
+
+    function escapeHtmlText(text) {
+        if (!text) return "";
+        return String(text)
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;")
+            .replace(/"/g, "&quot;");
+    }
+
+    function linkifyUrls(text) {
+        var escaped = escapeHtmlText(text);
+        return escaped.replace(/(https?:\/\/[^\s<>"')]+)/g, function(url) {
+            return '<a href="' + url + '" style="color:' + Theme.accent + ';">' + url + '</a>';
+        });
+    }
+
+    function refreshReadonlyMap(fields) {
+        var map = {};
+        if (fields) {
+            for (var i = 0; i < fields.length; ++i) {
+                if (fields[i].type === 5) {
+                    map[fields[i].key] = fields[i].value;
+                }
+            }
+        }
+        selectedPluginReadonlyValues = map;
+    }
+
+    function loadPluginSettingsIntoDialog(pluginId, preserveDrafts) {
+        if (typeof bridge === "undefined" || !bridge || !pluginId) {
+            selectedPluginSettings = [];
+            selectedPluginReadonlyValues = ({});
+            if (!preserveDrafts) {
+                pluginSettingDrafts = ({});
+                pluginSettingsDirty = false;
+            }
+            return;
+        }
+        var fresh = bridge.getPluginSettings(pluginId);
+        refreshReadonlyMap(fresh);
+        if (!preserveDrafts) {
+            selectedPluginSettings = fresh;
+            pluginSettingDrafts = ({});
+            pluginSettingsDirty = false;
+            pluginSettingsSavedNotice = false;
+        }
+    }
+
+    function updatePluginDraft(key, value) {
+        var next = Object.assign({}, pluginSettingDrafts);
+        next[key] = value;
+        pluginSettingDrafts = next;
+        pluginSettingsDirty = true;
+        pluginSettingsSavedNotice = false;
+    }
+
+    function flushPluginSettingDrafts() {
+        if (!selectedPluginDetail || !pluginSettingsDirty) {
+            return false;
+        }
+        var keys = Object.keys(pluginSettingDrafts);
+        if (keys.length === 0) {
+            pluginSettingsDirty = false;
+            return false;
+        }
+        var pluginId = selectedPluginDetail.id;
+        for (var i = 0; i < keys.length; ++i) {
+            var k = keys[i];
+            bridge.setPluginSetting(pluginId, k, String(pluginSettingDrafts[k]));
+        }
+        pluginSettingDrafts = ({});
+        pluginSettingsDirty = false;
+        pluginSettingsSavedNotice = true;
+        loadPluginSettingsIntoDialog(pluginId, false);
+        return true;
+    }
 
     function refreshPlugins() {
         if (typeof bridge !== "undefined" && bridge) {
             discoveredPluginsList = bridge.getDiscoveredPlugins()
+            if (selectedPluginDetail && bridge.getPluginDetails) {
+                selectedPluginDetail = bridge.getPluginDetails(selectedPluginDetail.id)
+                if (selectedPluginDetail && selectedPluginDetail.hasSettings && bridge.getPluginSettings) {
+                    if (pluginConfigDialog.visible) {
+                        var fresh = bridge.getPluginSettings(selectedPluginDetail.id);
+                        refreshReadonlyMap(fresh);
+                        if (!pluginSettingsDirty) {
+                            selectedPluginSettings = fresh;
+                        }
+                    } else {
+                        loadPluginSettingsIntoDialog(selectedPluginDetail.id, false);
+                    }
+                }
+            }
         }
     }
 
@@ -350,7 +446,7 @@ Dialog {
                 color: Theme.textPrimary
             }
             Text {
-                text: "All application preferences, appearance themes, audio configurations, hotkeys, and scrobbling credentials will be reset to factory defaults."
+                text: "All application preferences, appearance themes, audio configurations, and hotkeys will be reset to factory defaults."
                 font.pixelSize: Theme.fontSizeSmall
                 color: Theme.textMuted
                 wrapMode: Text.WordWrap
@@ -400,10 +496,23 @@ Dialog {
         modal: true
         x: Math.round(((Overlay.overlay ? Overlay.overlay.width : 800) - width) / 2)
         y: Math.round(((Overlay.overlay ? Overlay.overlay.height : 600) - height) / 2)
-        width: Math.min(540, Overlay.overlay ? Overlay.overlay.width - 32 : 540)
+        width: Math.min(760, Overlay.overlay ? Math.max(540, Overlay.overlay.width - 48) : 760)
+        height: Math.min(660, Overlay.overlay ? Math.max(460, Overlay.overlay.height - 56) : 620)
         standardButtons: Dialog.Close
+        onAboutToShow: {
+            if (root.selectedPluginDetail && root.selectedPluginDetail.hasSettings) {
+                root.loadPluginSettingsIntoDialog(root.selectedPluginDetail.id, false);
+            } else {
+                root.loadPluginSettingsIntoDialog("", false);
+            }
+        }
+        onClosed: {
+            root.pluginSettingDrafts = ({});
+            root.pluginSettingsDirty = false;
+            root.pluginSettingsSavedNotice = false;
+        }
         header: Rectangle {
-            height: 36
+            height: 38
             color: Theme.surfaceElevated
             border.color: Theme.panelBorder
             border.width: 1
@@ -411,11 +520,14 @@ Dialog {
             Text {
                 anchors.left: parent.left
                 anchors.leftMargin: 12
+                anchors.right: parent.right
+                anchors.rightMargin: 12
                 anchors.verticalCenter: parent.verticalCenter
-                text: "Plugin Configuration & Details"
+                text: root.selectedPluginDetail ? (root.selectedPluginDetail.name + " — Configuration") : "Plugin Configuration"
                 font.bold: true
                 font.pixelSize: Theme.fontSizeBase
                 color: Theme.textPrimary
+                elide: Text.ElideRight
             }
         }
         background: Rectangle {
@@ -425,100 +537,386 @@ Dialog {
             radius: Theme.cornerRadiusMedium
             ResizeGrip {
                 target: pluginConfigDialog
-                minWidth: 440
-                minHeight: 320
+                minWidth: 540
+                minHeight: 420
             }
         }
-        contentItem: ColumnLayout {
-            spacing: 12
+        contentItem: ScrollView {
+            id: pluginCfgScroll
             clip: true
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            ScrollBar.vertical.policy: ScrollBar.AsNeeded
+            contentWidth: availableWidth
 
-            Text {
-                text: root.selectedPluginDetail ? root.selectedPluginDetail.name : "Plugin Details"
-                font.pixelSize: Theme.fontSizeLarge
-                font.bold: true
-                color: Theme.textPrimary
-            }
+            ColumnLayout {
+                width: Math.max(300, pluginCfgScroll.availableWidth - 16)
+                spacing: Theme.spacingMedium
 
-            Rectangle { Layout.fillWidth: true; height: 1; color: Theme.panelBorder }
-
-            GridLayout {
-                columns: 2
-                rowSpacing: 8
-                columnSpacing: 12
-                Layout.fillWidth: true
-
-                Text { text: "Plugin ID:"; font.bold: true; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeSmall }
-                Text { text: root.selectedPluginDetail ? root.selectedPluginDetail.id : ""; color: Theme.textPrimary; font.pixelSize: Theme.fontSizeSmall; elide: Text.ElideRight; Layout.fillWidth: true }
-
-                Text { text: "Version:"; font.bold: true; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeSmall }
-                Text { text: root.selectedPluginDetail ? ("v" + root.selectedPluginDetail.version) : ""; color: Theme.textPrimary; font.pixelSize: Theme.fontSizeSmall }
-
-                Text { text: "Author:"; font.bold: true; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeSmall }
-                Text { text: root.selectedPluginDetail ? root.selectedPluginDetail.author : ""; color: Theme.textPrimary; font.pixelSize: Theme.fontSizeSmall }
-
-                Text { text: "Target API:"; font.bold: true; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeSmall }
-                Text { text: root.selectedPluginDetail ? ("v" + root.selectedPluginDetail.targetApiVersion) : ""; color: Theme.textPrimary; font.pixelSize: Theme.fontSizeSmall }
-
-                Text { text: "Description:"; font.bold: true; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeSmall; Layout.alignment: Qt.AlignTop }
-                Text { text: root.selectedPluginDetail ? root.selectedPluginDetail.description : ""; color: Theme.textPrimary; font.pixelSize: Theme.fontSizeSmall; wrapMode: Text.WordWrap; Layout.fillWidth: true }
-
-                Text { text: "Directory:"; font.bold: true; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeSmall; Layout.alignment: Qt.AlignTop }
-                Text { text: root.selectedPluginDetail ? root.selectedPluginDetail.directory : ""; color: Theme.textMuted; font.pixelSize: Theme.fontSizeSmall; wrapMode: Text.WrapAnywhere; Layout.fillWidth: true }
-
-                Text { text: "Library:"; font.bold: true; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeSmall; Layout.alignment: Qt.AlignTop }
-                Text { text: root.selectedPluginDetail ? root.selectedPluginDetail.libraryPath : ""; color: Theme.textMuted; font.pixelSize: Theme.fontSizeSmall; wrapMode: Text.WrapAnywhere; Layout.fillWidth: true }
-
-                Text { text: "Status:"; font.bold: true; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeSmall }
-                Text {
-                    text: root.selectedPluginDetail ? (root.selectedPluginDetail.loaded ? "Loaded & Active" : (root.selectedPluginDetail.loadError.length > 0 ? root.selectedPluginDetail.loadError : "Disabled")) : ""
-                    color: root.selectedPluginDetail && root.selectedPluginDetail.loaded ? Theme.accent : (root.selectedPluginDetail && root.selectedPluginDetail.loadError.length > 0 ? "#ff6b6b" : Theme.textMuted)
-                    font.bold: true
-                    font.pixelSize: Theme.fontSizeSmall
-                    wrapMode: Text.WordWrap
+                RowLayout {
                     Layout.fillWidth: true
-                }
-            }
+                    spacing: Theme.spacingMedium
 
-            RowLayout {
-                visible: root.selectedPluginDetail && root.selectedPluginDetail.capabilities && root.selectedPluginDetail.capabilities.indexOf("visualizer") >= 0
-                Layout.alignment: Qt.AlignRight
-                spacing: 8
+                    Text {
+                        text: root.selectedPluginDetail ? root.selectedPluginDetail.name : "Plugin Details"
+                        font.pixelSize: Theme.fontSizeLarge
+                        font.bold: true
+                        color: Theme.textPrimary
+                        elide: Text.ElideRight
+                        Layout.fillWidth: true
+                    }
 
-                StyledButton {
-                    text: "Open Visualizer View"
-                    enabled: root.selectedPluginDetail && root.selectedPluginDetail.enabled
-                    onClicked: {
-                        pluginConfigDialog.close();
-                        root.close();
-                        bridge.openVisualizerView();
+                    Text {
+                        text: root.selectedPluginDetail ? (root.selectedPluginDetail.loaded ? "Active" : (root.selectedPluginDetail.loadError.length > 0 ? "Error" : "Disabled")) : ""
+                        color: root.selectedPluginDetail && root.selectedPluginDetail.loaded ? Theme.accent : (root.selectedPluginDetail && root.selectedPluginDetail.loadError.length > 0 ? Theme.error : Theme.textMuted)
+                        font.bold: true
+                        font.pixelSize: Theme.fontSizeSmall
                     }
                 }
 
-                StyledButton {
-                    text: "Visualizer Window..."
-                    enabled: root.selectedPluginDetail && root.selectedPluginDetail.enabled
-                    onClicked: {
-                        bridge.openVisualizerWindow();
+                // Declarative settings rendered first so users immediately see setup & token fields
+                Rectangle {
+                    Layout.fillWidth: true
+                    height: 1
+                    color: Theme.panelBorder
+                    visible: root.selectedPluginSettings.length > 0
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    visible: root.selectedPluginSettings.length > 0
+                    spacing: Theme.spacingSmall
+
+                    Text {
+                        text: "Settings & Setup"
+                        font.bold: true
+                        font.pixelSize: Theme.fontSizeBase
+                        color: Theme.textPrimary
+                        Layout.fillWidth: true
+                    }
+
+                    Text {
+                        visible: root.pluginSettingsDirty
+                        text: "Unsaved changes"
+                        font.pixelSize: Theme.fontSizeSmall
+                        font.bold: true
+                        color: Theme.warning
+                    }
+
+                    Text {
+                        visible: !root.pluginSettingsDirty && root.pluginSettingsSavedNotice
+                        text: "Saved"
+                        font.pixelSize: Theme.fontSizeSmall
+                        font.bold: true
+                        color: Theme.success
                     }
                 }
-            }
-
-            RowLayout {
-                visible: root.selectedPluginDetail && root.selectedPluginDetail.customActions && root.selectedPluginDetail.customActions.length > 0
-                Layout.alignment: Qt.AlignRight
-                spacing: 8
 
                 Repeater {
-                    model: root.selectedPluginDetail ? root.selectedPluginDetail.customActions : []
-                    delegate: StyledButton {
+                    model: root.selectedPluginSettings
+                    delegate: ColumnLayout {
+                        id: fieldDelegate
                         required property var modelData
-                        text: modelData.label
-                        ToolTip.visible: (hovered || activeFocus) && modelData.tooltip && modelData.tooltip.length > 0
-                        ToolTip.text: modelData.tooltip ? modelData.tooltip : ""
-                        onClicked: {
-                            bridge.triggerPluginAction(root.selectedPluginDetail.id, modelData.id)
+                        property bool secretVisible: false
+                        property string readonlyText: {
+                            var map = root.selectedPluginReadonlyValues;
+                            return (map && map[modelData.key] !== undefined) ? String(map[modelData.key]) : String(modelData.value);
                         }
+                        Layout.fillWidth: true
+                        spacing: 4
+
+                        // type 0: STRING, 1: SECRET, 2: BOOL, 3: INT, 4: ENUM, 5: READONLY
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spacingMedium
+                            visible: fieldDelegate.modelData.type !== 2 && fieldDelegate.modelData.type !== 5
+
+                            Text {
+                                text: fieldDelegate.modelData.label + ":"
+                                font.bold: true
+                                font.pixelSize: Theme.fontSizeSmall
+                                color: Theme.textSecondary
+                                Layout.preferredWidth: 170
+                                elide: Text.ElideRight
+                            }
+
+                            StyledTextField {
+                                id: strField
+                                Layout.fillWidth: true
+                                visible: fieldDelegate.modelData.type === 0 || fieldDelegate.modelData.type === 1
+                                text: (root.pluginSettingDrafts[fieldDelegate.modelData.key] !== undefined)
+                                      ? String(root.pluginSettingDrafts[fieldDelegate.modelData.key])
+                                      : fieldDelegate.modelData.value
+                                echoMode: (fieldDelegate.modelData.type === 1 && !fieldDelegate.secretVisible) ? TextInput.Password : TextInput.Normal
+                                placeholderText: fieldDelegate.modelData.type === 1
+                                                 ? "Enter value..."
+                                                 : fieldDelegate.modelData.defaultValue
+                                onTextEdited: {
+                                    root.updatePluginDraft(fieldDelegate.modelData.key, text);
+                                }
+                                onAccepted: {
+                                    root.flushPluginSettingDrafts();
+                                }
+                            }
+
+                            StyledButton {
+                                visible: fieldDelegate.modelData.type === 1
+                                text: fieldDelegate.secretVisible ? "Hide" : "Show"
+                                Layout.preferredWidth: 68
+                                onClicked: fieldDelegate.secretVisible = !fieldDelegate.secretVisible
+                            }
+
+                            StyledTextField {
+                                id: intField
+                                Layout.preferredWidth: 140
+                                visible: fieldDelegate.modelData.type === 3
+                                text: (root.pluginSettingDrafts[fieldDelegate.modelData.key] !== undefined)
+                                      ? String(root.pluginSettingDrafts[fieldDelegate.modelData.key])
+                                      : fieldDelegate.modelData.value
+                                placeholderText: fieldDelegate.modelData.defaultValue
+                                onTextEdited: {
+                                    root.updatePluginDraft(fieldDelegate.modelData.key, text);
+                                }
+                                onEditingFinished: {
+                                    var parsed = parseInt(text);
+                                    if (!isNaN(parsed)) {
+                                        if (fieldDelegate.modelData.maxVal > fieldDelegate.modelData.minVal) {
+                                            parsed = Math.max(fieldDelegate.modelData.minVal, Math.min(fieldDelegate.modelData.maxVal, parsed));
+                                        }
+                                        text = String(parsed);
+                                        root.updatePluginDraft(fieldDelegate.modelData.key, String(parsed));
+                                    }
+                                }
+                            }
+
+                            ComboBox {
+                                id: enumCombo
+                                Layout.fillWidth: true
+                                visible: fieldDelegate.modelData.type === 4
+                                hoverEnabled: true
+                                model: fieldDelegate.modelData.optionsCsv ? fieldDelegate.modelData.optionsCsv.split(",") : []
+                                currentIndex: {
+                                    var opts = fieldDelegate.modelData.optionsCsv ? fieldDelegate.modelData.optionsCsv.split(",") : [];
+                                    var val = (root.pluginSettingDrafts[fieldDelegate.modelData.key] !== undefined)
+                                              ? String(root.pluginSettingDrafts[fieldDelegate.modelData.key])
+                                              : fieldDelegate.modelData.value;
+                                    var idx = opts.indexOf(val);
+                                    return idx >= 0 ? idx : 0;
+                                }
+                                onActivated: {
+                                    bridge.setPluginSetting(root.selectedPluginDetail.id, fieldDelegate.modelData.key, currentText);
+                                    root.loadPluginSettingsIntoDialog(root.selectedPluginDetail.id, true);
+                                    var fresh = bridge.getPluginSettings(root.selectedPluginDetail.id);
+                                    root.refreshReadonlyMap(fresh);
+                                }
+                                contentItem: Text {
+                                    leftPadding: 8
+                                    rightPadding: 24
+                                    text: enumCombo.displayText
+                                    font.pixelSize: Theme.fontSizeSmall
+                                    color: Theme.textPrimary
+                                    verticalAlignment: Text.AlignVCenter
+                                    elide: Text.ElideRight
+                                }
+                                popup: Popup {
+                                    y: enumCombo.height + 2
+                                    width: enumCombo.width
+                                    implicitHeight: Math.min(240, contentItem.implicitHeight + padding * 2)
+                                    padding: 4
+                                    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent | Popup.CloseOnPressOutside
+                                    background: Rectangle {
+                                        color: Theme.surfaceElevated
+                                        border.color: Theme.panelBorder
+                                        border.width: 1
+                                        radius: Theme.cornerRadiusSmall
+                                    }
+                                    contentItem: ListView {
+                                        clip: true
+                                        implicitHeight: contentHeight
+                                        model: enumCombo.popup.visible ? enumCombo.delegateModel : null
+                                        currentIndex: enumCombo.highlightedIndex
+                                    }
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    acceptedButtons: Qt.NoButton
+                                }
+                            }
+                        }
+
+                        // READONLY status & instruction card (selectable text + clickable URLs)
+                        Rectangle {
+                            visible: fieldDelegate.modelData.type === 5
+                            Layout.fillWidth: true
+                            implicitHeight: roCol.implicitHeight + 16
+                            color: Theme.surfaceElevated
+                            border.color: Theme.panelBorder
+                            border.width: 1
+                            radius: Theme.cornerRadiusSmall
+                            clip: true
+
+                            ColumnLayout {
+                                id: roCol
+                                anchors.fill: parent
+                                anchors.margins: 8
+                                spacing: 4
+
+                                Text {
+                                    text: fieldDelegate.modelData.label
+                                    font.bold: true
+                                    font.pixelSize: Theme.fontSizeSmall
+                                    color: Theme.textSecondary
+                                    elide: Text.ElideRight
+                                    Layout.fillWidth: true
+                                }
+
+                                Text {
+                                    text: root.linkifyUrls(fieldDelegate.readonlyText)
+                                    textFormat: Text.StyledText
+                                    font.pixelSize: Theme.fontSizeSmall
+                                    color: Theme.textPrimary
+                                    wrapMode: Text.WordWrap
+                                    Layout.fillWidth: true
+                                    onLinkActivated: function(link) { Qt.openUrlExternally(link); }
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        acceptedButtons: Qt.NoButton
+                                        cursorShape: parent.hoveredLink ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                    }
+                                }
+                            }
+                        }
+
+                        StyledCheckBox {
+                            visible: fieldDelegate.modelData.type === 2
+                            text: fieldDelegate.modelData.label
+                            checked: fieldDelegate.modelData.value === "true" || fieldDelegate.modelData.value === "1"
+                            onToggled: {
+                                bridge.setPluginSetting(root.selectedPluginDetail.id, fieldDelegate.modelData.key, checked ? "true" : "false");
+                                var fresh = bridge.getPluginSettings(root.selectedPluginDetail.id);
+                                root.refreshReadonlyMap(fresh);
+                            }
+                        }
+
+                        Text {
+                            visible: fieldDelegate.modelData.type !== 5 && fieldDelegate.modelData.description && fieldDelegate.modelData.description.length > 0
+                            text: root.linkifyUrls(fieldDelegate.modelData.description)
+                            textFormat: Text.StyledText
+                            font.pixelSize: Math.max(10, Theme.fontSizeSmall - 1)
+                            color: Theme.textMuted
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                            onLinkActivated: function(link) { Qt.openUrlExternally(link); }
+                            MouseArea {
+                                anchors.fill: parent
+                                acceptedButtons: Qt.NoButton
+                                cursorShape: parent.hoveredLink ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            }
+                        }
+                    }
+                }
+
+                Flow {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 4
+                    Layout.bottomMargin: 4
+                    layoutDirection: Qt.RightToLeft
+                    spacing: 8
+                    visible: root.selectedPluginSettings.length > 0 || (root.selectedPluginDetail && (root.selectedPluginDetail.hasWindow || (root.selectedPluginDetail.customActions && root.selectedPluginDetail.customActions.length > 0)))
+
+                    StyledButton {
+                        visible: root.selectedPluginSettings.length > 0
+                        highlighted: root.pluginSettingsDirty
+                        enabled: root.pluginSettingsDirty
+                        text: "Save Settings"
+                        onClicked: {
+                            root.flushPluginSettingDrafts();
+                        }
+                    }
+
+                    StyledButton {
+                        visible: root.selectedPluginDetail && root.selectedPluginDetail.hasWindow === true
+                        enabled: root.selectedPluginDetail && root.selectedPluginDetail.loaded && root.selectedPluginDetail.enabled
+                        text: root.selectedPluginDetail && root.selectedPluginDetail.windowVisible ? "Hide Window" : "Open Window"
+                        onClicked: {
+                            root.flushPluginSettingDrafts();
+                            if (root.selectedPluginDetail.windowVisible) {
+                                bridge.hidePluginWindow(root.selectedPluginDetail.id);
+                            } else {
+                                bridge.showPluginWindow(root.selectedPluginDetail.id);
+                            }
+                            root.selectedPluginDetail = bridge.getPluginDetails(root.selectedPluginDetail.id);
+                        }
+                    }
+
+                    Repeater {
+                        model: root.selectedPluginDetail && root.selectedPluginDetail.customActions ? root.selectedPluginDetail.customActions : []
+                        delegate: StyledButton {
+                            required property var modelData
+                            text: modelData.label
+                            highlighted: modelData.isPrimary === true
+                            ToolTip.visible: (hovered || activeFocus) && modelData.tooltip && modelData.tooltip.length > 0
+                            ToolTip.text: modelData.tooltip ? modelData.tooltip : ""
+                            onClicked: {
+                                root.flushPluginSettingDrafts();
+                                bridge.triggerPluginAction(root.selectedPluginDetail.id, modelData.id);
+                                if (root.selectedPluginDetail && root.selectedPluginDetail.hasSettings) {
+                                    var fresh = bridge.getPluginSettings(root.selectedPluginDetail.id);
+                                    root.refreshReadonlyMap(fresh);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Rectangle { Layout.fillWidth: true; height: 1; color: Theme.panelBorder }
+
+                Text {
+                    text: "Plugin Details & Paths"
+                    font.bold: true
+                    font.pixelSize: Theme.fontSizeSmall
+                    color: Theme.textSecondary
+                }
+
+                GridLayout {
+                    columns: 2
+                    rowSpacing: 6
+                    columnSpacing: 12
+                    Layout.fillWidth: true
+                    Layout.bottomMargin: 24
+
+                    Text { text: "Plugin ID:"; font.bold: true; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeSmall }
+                    Text { text: root.selectedPluginDetail ? root.selectedPluginDetail.id : ""; color: Theme.textPrimary; font.pixelSize: Theme.fontSizeSmall; elide: Text.ElideRight; Layout.fillWidth: true }
+
+                    Text { text: "Version:"; font.bold: true; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeSmall }
+                    Text { text: root.selectedPluginDetail ? ("v" + root.selectedPluginDetail.version) : ""; color: Theme.textPrimary; font.pixelSize: Theme.fontSizeSmall }
+
+                    Text { text: "Author:"; font.bold: true; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeSmall }
+                    Text { text: root.selectedPluginDetail ? root.selectedPluginDetail.author : ""; color: Theme.textPrimary; font.pixelSize: Theme.fontSizeSmall }
+
+                    Text { text: "Target API:"; font.bold: true; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeSmall }
+                    Text { text: root.selectedPluginDetail ? ("v" + root.selectedPluginDetail.targetApiVersion) : ""; color: Theme.textPrimary; font.pixelSize: Theme.fontSizeSmall }
+
+                    Text { text: "Description:"; font.bold: true; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeSmall; Layout.alignment: Qt.AlignTop }
+                    Text { text: root.selectedPluginDetail ? root.selectedPluginDetail.description : ""; color: Theme.textPrimary; font.pixelSize: Theme.fontSizeSmall; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+
+                    Text { text: "Directory:"; font.bold: true; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeSmall; Layout.alignment: Qt.AlignTop }
+                    Text { text: root.selectedPluginDetail ? root.selectedPluginDetail.directory : ""; color: Theme.textMuted; font.pixelSize: Theme.fontSizeSmall; wrapMode: Text.WrapAnywhere; Layout.fillWidth: true }
+
+                    Text { text: "Library:"; font.bold: true; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeSmall; Layout.alignment: Qt.AlignTop }
+                    Text { text: root.selectedPluginDetail ? root.selectedPluginDetail.libraryPath : ""; color: Theme.textMuted; font.pixelSize: Theme.fontSizeSmall; wrapMode: Text.WrapAnywhere; Layout.fillWidth: true }
+
+                    Text { text: "Data Dir:"; font.bold: true; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeSmall; Layout.alignment: Qt.AlignTop; visible: root.selectedPluginDetail && root.selectedPluginDetail.dataDir && root.selectedPluginDetail.dataDir.length > 0 }
+                    Text { text: root.selectedPluginDetail && root.selectedPluginDetail.dataDir ? root.selectedPluginDetail.dataDir : ""; color: Theme.textMuted; font.pixelSize: Theme.fontSizeSmall; wrapMode: Text.WrapAnywhere; Layout.fillWidth: true; visible: root.selectedPluginDetail && root.selectedPluginDetail.dataDir && root.selectedPluginDetail.dataDir.length > 0 }
+
+                    Text { text: "Status:"; font.bold: true; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeSmall }
+                    Text {
+                        text: root.selectedPluginDetail ? (root.selectedPluginDetail.loaded ? "Loaded & Active" : (root.selectedPluginDetail.loadError.length > 0 ? root.selectedPluginDetail.loadError : "Disabled")) : ""
+                        color: root.selectedPluginDetail && root.selectedPluginDetail.loaded ? Theme.accent : (root.selectedPluginDetail && root.selectedPluginDetail.loadError.length > 0 ? Theme.error : Theme.textMuted)
+                        font.bold: true
+                        font.pixelSize: Theme.fontSizeSmall
+                        wrapMode: Text.WordWrap
+                        Layout.fillWidth: true
                     }
                 }
             }
@@ -751,9 +1149,9 @@ Dialog {
                         { idx: 1, label: "Themes & Appearance", icon: "grid" },
                         { idx: 2, label: "Audio Output", icon: "volume" },
                         { idx: 3, label: "Playback & DSP", icon: "equalizer" },
-                        { idx: 4, label: "Queue Ergonomics", icon: "queue" },
+                        { idx: 4, label: "Queue", icon: "queue" },
                         { idx: 5, label: "Library & Folders", icon: "folder" },
-                        { idx: 6, label: "Metadata & Scrobbling", icon: "settings" },
+                        { idx: 6, label: "Metadata & Lyrics", icon: "settings" },
                         { idx: 7, label: "Keyboard Shortcuts", icon: "info" },
                         { idx: 8, label: "Diagnostics & Advanced", icon: "info" },
                         { idx: 9, label: "Plugins & Extensions", icon: "equalizer" }
@@ -1407,7 +1805,7 @@ Dialog {
                                 color: Theme.textPrimary
                             }
                             Text {
-                                text: "Compact spacing for large libraries or taller rows for touch ergonomics."
+                                text: "Compact spacing for large libraries or taller rows for touch input."
                                 font.pixelSize: Theme.fontSizeSmall - 1
                                 color: Theme.textMuted
                                 wrapMode: Text.WordWrap
@@ -1926,7 +2324,7 @@ Dialog {
                     }
 
                     Text {
-                        text: "Configure sample-accurate gapless transitions, crossfading profiles, ReplayGain loudness normalization, and seek ergonomics."
+                        text: "Configure gapless playback, crossfading, ReplayGain loudness normalization, and seeking."
                         font.pixelSize: Theme.fontSizeSmall
                         color: Theme.textMuted
                         wrapMode: Text.WordWrap
@@ -1945,7 +2343,7 @@ Dialog {
 
                     StyledCheckBox {
                         Layout.fillWidth: true
-                        text: "Enable sample-accurate gapless playback (background pre-buffering between tracks)"
+                        text: "Enable gapless playback (pre-buffer next track)"
                         checked: bridge.gaplessPlayback
                         onToggled: bridge.setGaplessPlayback(checked)
                     }
@@ -2179,7 +2577,7 @@ Dialog {
 
                     Rectangle { Layout.fillWidth: true; height: 1; color: Theme.panelBorder }
 
-                    // Seek Ergonomics & Transport
+                    // Seeking & Transport
                     Text {
                         text: "Transport & Seek Steps"
                         font.pixelSize: Theme.fontSizeBase
@@ -2291,7 +2689,7 @@ Dialog {
                     }
 
                     Text {
-                        text: "Configure the real-time biquad parametric equalizer and the multi-channel surround matrix processor (Mono to 7.1)."
+                        text: "Configure the parametric equalizer and channel matrix (Mono to 7.1)."
                         font.pixelSize: Theme.fontSizeSmall - 1
                         color: Theme.textMuted
                         wrapMode: Text.WordWrap
@@ -2334,7 +2732,7 @@ Dialog {
                                         color: Theme.textPrimary
                                     }
                                     Text {
-                                        text: "Real-time 64-bit double precision cascaded biquad filters with soft-knee limiting."
+                                        text: "Cascaded biquad filters with soft-knee limiting."
                                         font.pixelSize: Theme.fontSizeSmall - 1
                                         color: Theme.textMuted
                                     }
@@ -2437,7 +2835,7 @@ Dialog {
                                         color: Theme.textPrimary
                                     }
                                     Text {
-                                        text: "Real-time stereo downmixing (ITU-R BS.775), mono sum, 5.1/7.1 surround upmixing, and custom channel coefficients."
+                                        text: "Stereo downmix (ITU-R BS.775), mono sum, 5.1/7.1 upmix, and custom channel routing."
                                         font.pixelSize: Theme.fontSizeSmall - 1
                                         color: Theme.textMuted
                                     }
@@ -2564,7 +2962,7 @@ Dialog {
                 }
             }
 
-            // Queue Ergonomics
+            // Queue
             ScrollView {
                 id: queueScrollView
                 anchors.fill: parent
@@ -2580,7 +2978,7 @@ Dialog {
                     spacing: 16
 
                     Text {
-                        text: "Queue & Interaction Ergonomics"
+                        text: "Queue & Playback Behavior"
                         font.pixelSize: Theme.fontSizeLarge
                         font.bold: true
                         color: Theme.textPrimary
@@ -2861,7 +3259,7 @@ Dialog {
                     }
 
                     Text {
-                        text: "Configure monitored filesystem directories, real-time file watching, format filters, and library maintenance."
+                        text: "Configure monitored folders, automatic file watching, format filters, and library maintenance."
                         font.pixelSize: Theme.fontSizeSmall
                         color: Theme.textMuted
                         wrapMode: Text.WordWrap
@@ -2940,7 +3338,7 @@ Dialog {
 
                     StyledCheckBox {
                         Layout.fillWidth: true
-                        text: "Enable real-time filesystem watcher (auto-detects added, modified, or deleted files)"
+                        text: "Watch folders for added, modified, or deleted files"
                         checked: bridge.filesystemWatcher
                         onToggled: bridge.setFilesystemWatcher(checked)
                     }
@@ -3186,7 +3584,7 @@ Dialog {
                     spacing: 16
 
                     Text {
-                        text: "Metadata & Scrobbling"
+                        text: "Metadata & Lyrics"
                         font.pixelSize: Theme.fontSizeLarge
                         font.bold: true
                         color: Theme.textPrimary
@@ -3194,117 +3592,7 @@ Dialog {
 
                     Rectangle { Layout.fillWidth: true; height: 1; color: Theme.panelBorder }
 
-                    // Last.fm
-                    Rectangle {
-                        Layout.fillWidth: true
-                        implicitHeight: lastfmCol.implicitHeight + 28
-                        color: Theme.background
-                        border.color: Theme.panelBorder
-                        border.width: 1
-                        radius: Theme.cornerRadiusSmall
-
-                        ColumnLayout {
-                            id: lastfmCol
-                            anchors.fill: parent
-                            anchors.margins: 14
-                            spacing: 10
-
-                            StyledCheckBox {
-                                text: "Enable Last.fm Scrobbling"
-                                checked: bridge.lastfmEnabled
-                                onToggled: bridge.setLastfmEnabled(checked)
-                            }
-
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: 12
-                                enabled: bridge.lastfmEnabled
-                                opacity: bridge.lastfmEnabled ? 1.0 : 0.5
-
-                                ColumnLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 4
-                                    Text { text: "Username"; font.pixelSize: Theme.fontSizeSmall; color: Theme.textSecondary }
-                                    StyledTextField {
-                                        Layout.fillWidth: true
-                                        text: bridge.lastfmUsername
-                                        placeholderText: "Last.fm username"
-                                        onEditingFinished: bridge.setLastfmUsername(text)
-                                    }
-                                }
-
-                                ColumnLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 4
-                                    Text { text: "Session Key / Token"; font.pixelSize: Theme.fontSizeSmall; color: Theme.textSecondary }
-                                    StyledTextField {
-                                        Layout.fillWidth: true
-                                        text: bridge.lastfmSessionKey
-                                        placeholderText: "Session key"
-                                        echoMode: TextInput.PasswordEchoOnEdit
-                                        onEditingFinished: bridge.setLastfmSessionKey(text)
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // ListenBrainz
-                    Rectangle {
-                        Layout.fillWidth: true
-                        implicitHeight: lbCol.implicitHeight + 28
-                        color: Theme.background
-                        border.color: Theme.panelBorder
-                        border.width: 1
-                        radius: Theme.cornerRadiusSmall
-
-                        ColumnLayout {
-                            id: lbCol
-                            anchors.fill: parent
-                            anchors.margins: 14
-                            spacing: 10
-
-                            StyledCheckBox {
-                                text: "Enable ListenBrainz Scrobbling"
-                                checked: bridge.listenbrainzEnabled
-                                onToggled: bridge.setListenbrainzEnabled(checked)
-                            }
-
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: 12
-                                enabled: bridge.listenbrainzEnabled
-                                opacity: bridge.listenbrainzEnabled ? 1.0 : 0.5
-
-                                ColumnLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 4
-                                    Text { text: "User API Token"; font.pixelSize: Theme.fontSizeSmall; color: Theme.textSecondary }
-                                    StyledTextField {
-                                        Layout.fillWidth: true
-                                        text: bridge.listenbrainzToken
-                                        placeholderText: "ListenBrainz user API token"
-                                        echoMode: TextInput.PasswordEchoOnEdit
-                                        onEditingFinished: bridge.setListenbrainzToken(text)
-                                    }
-                                }
-
-                                ColumnLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 4
-                                    Text { text: "API Base URL"; font.pixelSize: Theme.fontSizeSmall; color: Theme.textSecondary }
-                                    StyledTextField {
-                                        Layout.fillWidth: true
-                                        text: bridge.listenbrainzApiUrl
-                                        placeholderText: "https://api.listenbrainz.org/1/"
-                                        onEditingFinished: bridge.setListenbrainzApiUrl(text)
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Scrobble Rules
+                    // Play / Scrobble Threshold Rules (used for library play counts & scrobbler plugins)
                     Rectangle {
                         Layout.fillWidth: true
                         implicitHeight: rulesCol.implicitHeight + 28
@@ -3320,10 +3608,18 @@ Dialog {
                             spacing: 12
 
                             Text {
-                                text: "Scrobble Thresholds & Cache"
+                                text: "Play Count & Scrobble Thresholds"
                                 font.pixelSize: Theme.fontSizeSmall
                                 font.bold: true
                                 color: Theme.textPrimary
+                            }
+
+                            Text {
+                                text: "External scrobbling services (Last.fm, ListenBrainz, etc.) are configured in the Plugins tab."
+                                font.pixelSize: Theme.fontSizeSmall
+                                color: Theme.textMuted
+                                wrapMode: Text.WordWrap
+                                Layout.fillWidth: true
                             }
 
                             RowLayout {
@@ -3366,12 +3662,6 @@ Dialog {
                                     value: bridge.scrobbleThresholdTimeSec
                                     onMoved: bridge.setScrobbleThresholdTimeSec(Math.round(value))
                                 }
-                            }
-
-                            StyledCheckBox {
-                                text: "Offline Scrobble Cache (Queue scrobbles when offline and sync upon reconnect)"
-                                checked: bridge.offlineScrobbleCache
-                                onToggled: bridge.setOfflineScrobbleCache(checked)
                             }
                         }
                     }
@@ -3959,6 +4249,52 @@ Dialog {
 
                         Rectangle { Layout.fillWidth: true; height: 1; color: Theme.panelBorder }
 
+                        // Active Visualizer Provider selector (built-in or third-party plugin)
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spacingMedium
+                            visible: bridge.getAvailableVisualizers().length > 1
+
+                            Text {
+                                text: "Active Visualizer:"
+                                font.pixelSize: Theme.fontSizeSmall
+                                font.bold: true
+                                color: Theme.textSecondary
+                            }
+
+                            ComboBox {
+                                id: visualizerProviderCombo
+                                Layout.preferredWidth: 260
+                                model: bridge.getAvailableVisualizers()
+                                textRole: "name"
+                                valueRole: "id"
+                                currentIndex: {
+                                    var list = bridge.getAvailableVisualizers();
+                                    var activeId = bridge.activeVisualizerId;
+                                    for (var i = 0; i < list.length; ++i) {
+                                        if (list[i].id === activeId) return i;
+                                    }
+                                    return 0;
+                                }
+                                onActivated: {
+                                    if (currentValue !== undefined) {
+                                        bridge.setActiveVisualizerId(currentValue);
+                                    }
+                                }
+                                contentItem: Text {
+                                    leftPadding: 8
+                                    rightPadding: 24
+                                    text: visualizerProviderCombo.displayText
+                                    font.pixelSize: Theme.fontSizeSmall
+                                    color: Theme.textPrimary
+                                    verticalAlignment: Text.AlignVCenter
+                                    elide: Text.ElideRight
+                                }
+                            }
+
+                            Item { Layout.fillWidth: true }
+                        }
+
                     // Empty state placeholder
                     Rectangle {
                         visible: root.discoveredPluginsList.length === 0
@@ -4077,7 +4413,7 @@ Dialog {
                                     StyledCheckBox {
                                         text: modelData.enabled ? "Enabled" : "Disabled"
                                         checked: modelData.enabled
-                                        enabled: !modelData.isPendingRemoval
+                                        enabled: !modelData.isPendingRemoval && modelData.isCompatible
                                         onToggled: bridge.setPluginEnabled(modelData.id, checked)
                                     }
                                 }
@@ -4096,50 +4432,23 @@ Dialog {
                                     visible: modelData.loadError && modelData.loadError.length > 0
                                     text: "Load Error: " + modelData.loadError
                                     font.pixelSize: Theme.fontSizeSmall
-                                    color: "#ff6b6b"
+                                    color: Theme.error
                                     wrapMode: Text.WordWrap
                                     Layout.fillWidth: true
                                 }
 
-                                // Action buttons row
-                                RowLayout {
+                                // Action buttons row (dynamic popup windows & plugin actions only)
+                                Flow {
                                     Layout.fillWidth: true
+                                    layoutDirection: Qt.RightToLeft
                                     spacing: 8
 
-                                    Item { Layout.fillWidth: true }
-
-                                    Repeater {
-                                        model: modelData.customActions ? modelData.customActions : []
-                                        delegate: StyledButton {
-                                            required property var modelData
-                                            text: modelData.label
-                                            enabled: !pluginCard.modelData.isPendingRemoval
-                                            ToolTip.visible: (hovered || activeFocus) && modelData.tooltip && modelData.tooltip.length > 0
-                                            ToolTip.text: modelData.tooltip ? modelData.tooltip : ""
-                                            onClicked: bridge.triggerPluginAction(pluginCard.modelData.id, modelData.id)
-                                        }
-                                    }
-
                                     StyledButton {
-                                        visible: modelData.capabilities && modelData.capabilities.indexOf("visualizer") >= 0
-                                        text: "Open Visualizer View"
-                                        enabled: modelData.enabled && !modelData.isPendingRemoval
-                                        ToolTip.visible: hovered || activeFocus
-                                        ToolTip.text: "Navigate to Now Playing visualizer stage for " + modelData.name
+                                        text: "Configure..."
+                                        highlighted: modelData.hasSettings === true
                                         onClicked: {
-                                            root.close();
-                                            bridge.openVisualizerView();
-                                        }
-                                    }
-
-                                    StyledButton {
-                                        visible: modelData.capabilities && modelData.capabilities.indexOf("visualizer") >= 0
-                                        text: "Visualizer Window..."
-                                        enabled: modelData.enabled && !modelData.isPendingRemoval
-                                        ToolTip.visible: hovered || activeFocus
-                                        ToolTip.text: "Open floating visualizer window for " + modelData.name
-                                        onClicked: {
-                                            bridge.openVisualizerWindow();
+                                            root.selectedPluginDetail = bridge.getPluginDetails(modelData.id);
+                                            pluginConfigDialog.open();
                                         }
                                     }
 
@@ -4153,10 +4462,28 @@ Dialog {
                                     }
 
                                     StyledButton {
-                                        text: "Configure..."
+                                        visible: modelData.hasWindow === true
+                                        text: modelData.windowVisible ? "Hide Window" : "Open Window"
+                                        enabled: modelData.loaded && modelData.enabled && !modelData.isPendingRemoval
                                         onClicked: {
-                                            root.selectedPluginDetail = modelData;
-                                            pluginConfigDialog.open();
+                                            if (modelData.windowVisible) {
+                                                bridge.hidePluginWindow(modelData.id);
+                                            } else {
+                                                bridge.showPluginWindow(modelData.id);
+                                            }
+                                            root.refreshPlugins();
+                                        }
+                                    }
+
+                                    Repeater {
+                                        model: modelData.customActions ? modelData.customActions : []
+                                        delegate: StyledButton {
+                                            required property var modelData
+                                            text: modelData.label
+                                            enabled: pluginCard.modelData.loaded && pluginCard.modelData.enabled && !pluginCard.modelData.isPendingRemoval
+                                            ToolTip.visible: (hovered || activeFocus) && modelData.tooltip && modelData.tooltip.length > 0
+                                            ToolTip.text: modelData.tooltip ? modelData.tooltip : ""
+                                            onClicked: bridge.triggerPluginAction(pluginCard.modelData.id, modelData.id)
                                         }
                                     }
                                 }

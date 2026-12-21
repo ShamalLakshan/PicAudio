@@ -1,17 +1,15 @@
 cmake_minimum_required(VERSION 3.20)
-project(PicAudioSamplePlugin VERSION 1.0.0 LANGUAGES CXX)
+project(PicAudioSamplePlugin VERSION 1.0.0 LANGUAGES C)
 
-set(CMAKE_CXX_STANDARD 20)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
 
-# Find or include PicAudio SDK
-# If built within the PicAudio tree, picaudio_sdk is already available.
 if(NOT TARGET picaudio_sdk)
     find_package(PicAudioSdk REQUIRED)
 endif()
 
 add_library(sample_plugin SHARED
-    sample_plugin.cpp
+    sample_plugin.c
 )
 
 target_compile_definitions(sample_plugin PRIVATE PICAUDIO_PLUGIN_BUILD)

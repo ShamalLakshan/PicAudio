@@ -108,12 +108,16 @@ class QtBridge : public QObject {
   // Real-Time Audio Visualizer Data (Issue #66)
   Q_PROPERTY(QVariantList visualizerBands READ visualizerBands NOTIFY
                  visualizerDataChanged)
+  Q_PROPERTY(QVariantList visualizerPeaks READ visualizerPeaks NOTIFY
+                 visualizerDataChanged)
   Q_PROPERTY(QVariantList visualizerWaveform READ visualizerWaveform NOTIFY
                  visualizerDataChanged)
   Q_PROPERTY(
       float visualizerLevel READ visualizerLevel NOTIFY visualizerDataChanged)
   Q_PROPERTY(int visualizerStyle READ visualizerStyle WRITE setVisualizerStyle
                  NOTIFY visualizerStyleChanged)
+  Q_PROPERTY(QString activeVisualizerId READ activeVisualizerId WRITE
+                 setActiveVisualizerId NOTIFY pluginsChanged)
   Q_PROPERTY(QString activeVisualizerName READ activeVisualizerName NOTIFY
                  pluginsChanged)
   Q_PROPERTY(bool hasActiveVisualizerPlugin READ hasActiveVisualizerPlugin
@@ -367,25 +371,11 @@ class QtBridge : public QObject {
                  setGlobalMediaKeysEnabled NOTIFY hotkeysChanged)
   Q_PROPERTY(QVariantList hotkeysModel READ hotkeysModel NOTIFY hotkeysChanged)
 
-  // Settings (Metadata & Scrobbling)
-  Q_PROPERTY(bool lastfmEnabled READ lastfmEnabled WRITE setLastfmEnabled NOTIFY
-                 metadataSettingsChanged)
-  Q_PROPERTY(QString lastfmUsername READ lastfmUsername WRITE setLastfmUsername
-                 NOTIFY metadataSettingsChanged)
-  Q_PROPERTY(QString lastfmSessionKey READ lastfmSessionKey WRITE
-                 setLastfmSessionKey NOTIFY metadataSettingsChanged)
-  Q_PROPERTY(bool listenbrainzEnabled READ listenbrainzEnabled WRITE
-                 setListenbrainzEnabled NOTIFY metadataSettingsChanged)
-  Q_PROPERTY(QString listenbrainzToken READ listenbrainzToken WRITE
-                 setListenbrainzToken NOTIFY metadataSettingsChanged)
-  Q_PROPERTY(QString listenbrainzApiUrl READ listenbrainzApiUrl WRITE
-                 setListenbrainzApiUrl NOTIFY metadataSettingsChanged)
+  // Settings (Metadata & Playback Thresholds)
   Q_PROPERTY(int scrobbleThresholdPercent READ scrobbleThresholdPercent WRITE
                  setScrobbleThresholdPercent NOTIFY metadataSettingsChanged)
   Q_PROPERTY(int scrobbleThresholdTimeSec READ scrobbleThresholdTimeSec WRITE
                  setScrobbleThresholdTimeSec NOTIFY metadataSettingsChanged)
-  Q_PROPERTY(bool offlineScrobbleCache READ offlineScrobbleCache WRITE
-                 setOfflineScrobbleCache NOTIFY metadataSettingsChanged)
   Q_PROPERTY(QString lyricsProviderOrder READ lyricsProviderOrder WRITE
                  setLyricsProviderOrder NOTIFY metadataSettingsChanged)
   Q_PROPERTY(bool autoFetchLyrics READ autoFetchLyrics WRITE setAutoFetchLyrics
@@ -477,12 +467,18 @@ public:
   [[nodiscard]] QVariantList visualizerBands() const {
     return m_visualizerBands;
   }
+  [[nodiscard]] QVariantList visualizerPeaks() const {
+    return m_visualizerPeaks;
+  }
   [[nodiscard]] QVariantList visualizerWaveform() const {
     return m_visualizerWaveform;
   }
   [[nodiscard]] float visualizerLevel() const { return m_visualizerLevel; }
   [[nodiscard]] int visualizerStyle() const;
-  void setVisualizerStyle(int style);
+  Q_INVOKABLE void setVisualizerStyle(int style);
+  [[nodiscard]] QString activeVisualizerId() const;
+  Q_INVOKABLE void setActiveVisualizerId(const QString &pluginId);
+  [[nodiscard]] Q_INVOKABLE QVariantList getAvailableVisualizers() const;
   [[nodiscard]] QString activeVisualizerName() const;
   [[nodiscard]] bool hasActiveVisualizerPlugin() const;
   Q_INVOKABLE void openVisualizerView();
@@ -656,27 +652,12 @@ public:
   }
   [[nodiscard]] QVariantList hotkeysModel() const;
 
-  // Metadata & Scrobbling Settings Getters
-  [[nodiscard]] bool lastfmEnabled() const { return m_lastfmEnabled; }
-  [[nodiscard]] QString lastfmUsername() const { return m_lastfmUsername; }
-  [[nodiscard]] QString lastfmSessionKey() const { return m_lastfmSessionKey; }
-  [[nodiscard]] bool listenbrainzEnabled() const {
-    return m_listenbrainzEnabled;
-  }
-  [[nodiscard]] QString listenbrainzToken() const {
-    return m_listenbrainzToken;
-  }
-  [[nodiscard]] QString listenbrainzApiUrl() const {
-    return m_listenbrainzApiUrl;
-  }
+  // Metadata & Play Threshold Settings Getters
   [[nodiscard]] int scrobbleThresholdPercent() const {
     return m_scrobbleThresholdPercent;
   }
   [[nodiscard]] int scrobbleThresholdTimeSec() const {
     return m_scrobbleThresholdTimeSec;
-  }
-  [[nodiscard]] bool offlineScrobbleCache() const {
-    return m_offlineScrobbleCache;
   }
   [[nodiscard]] QString lyricsProviderOrder() const {
     return m_lyricsProviderOrder;
@@ -1150,60 +1131,18 @@ public:
   [[nodiscard]] Q_INVOKABLE QStringList availableLanguages() const;
   void setQmlEngine(class QQmlApplicationEngine *engine);
 
-  // Metadata & Scrobbling Settings
-  /**
-   * @brief Sets whether Last.fm scrobbling integration is enabled.
-   * @param enable True to enable Last.fm.
-   */
-  Q_INVOKABLE void setLastfmEnabled(bool enable);
-
-  /**
-   * @brief Sets the Last.fm username.
-   * @param user Last.fm account username.
-   */
-  Q_INVOKABLE void setLastfmUsername(const QString &user);
-
-  /**
-   * @brief Sets the Last.fm session key for authenticated scrobbling.
-   * @param key Authenticated session key.
-   */
-  Q_INVOKABLE void setLastfmSessionKey(const QString &key);
-
-  /**
-   * @brief Sets whether ListenBrainz scrobbling integration is enabled.
-   * @param enable True to enable ListenBrainz.
-   */
-  Q_INVOKABLE void setListenbrainzEnabled(bool enable);
-
-  /**
-   * @brief Sets the user API token for ListenBrainz.
-   * @param token User API token.
-   */
-  Q_INVOKABLE void setListenbrainzToken(const QString &token);
-
-  /**
-   * @brief Sets the custom API URL for ListenBrainz instance.
-   * @param url ListenBrainz API root URL.
-   */
-  Q_INVOKABLE void setListenbrainzApiUrl(const QString &url);
-
+  // Metadata & Play Threshold Settings
   /**
    * @brief Sets the scrobble threshold percentage (50% - 100%).
-   * @param percent Track playback percentage before scrobble is submitted.
+   * @param percent Track playback percentage before play/scrobble event fires.
    */
   Q_INVOKABLE void setScrobbleThresholdPercent(int percent);
 
   /**
    * @brief Sets the scrobble threshold duration in seconds (30s - 300s).
-   * @param sec Maximum playback duration in seconds required before scrobble.
+   * @param sec Maximum playback duration in seconds required before play/scrobble event fires.
    */
   Q_INVOKABLE void setScrobbleThresholdTimeSec(int sec);
-
-  /**
-   * @brief Sets whether offline scrobbles are cached and synced upon reconnect.
-   * @param enable True to cache scrobbles offline.
-   */
-  Q_INVOKABLE void setOfflineScrobbleCache(bool enable);
 
   /**
    * @brief Sets the preferred priority order for synchronized lyrics lookup.
@@ -1285,6 +1224,10 @@ public:
   Q_INVOKABLE bool hidePluginWindow(const QString &pluginId);
   [[nodiscard]] Q_INVOKABLE bool
   isPluginWindowVisible(const QString &pluginId) const;
+  [[nodiscard]] Q_INVOKABLE QVariantList
+  getPluginSettings(const QString &pluginId) const;
+  Q_INVOKABLE bool setPluginSetting(const QString &pluginId, const QString &key,
+                                    const QString &value);
 
   // Equalizer & DSP Management
   [[nodiscard]] bool isEqEnabled() const;
@@ -1579,16 +1522,9 @@ private:
   bool m_globalMediaKeysEnabled{true};
   std::vector<HotkeyEntry> m_hotkeys;
 
-  // Metadata & Scrobbling Settings
-  bool m_lastfmEnabled{false};
-  QString m_lastfmUsername{""};
-  QString m_lastfmSessionKey{""};
-  bool m_listenbrainzEnabled{false};
-  QString m_listenbrainzToken{""};
-  QString m_listenbrainzApiUrl{"https://api.listenbrainz.org/1/"};
+  // Metadata & Play Threshold Settings
   int m_scrobbleThresholdPercent{50};
   int m_scrobbleThresholdTimeSec{240};
-  bool m_offlineScrobbleCache{true};
   QString m_lyricsProviderOrder{"Local .lrc sidecar first"};
   bool m_autoFetchLyrics{true};
   bool m_fetchArtistImagesOnline{true};
@@ -1636,8 +1572,11 @@ private:
   QTimer *m_positionTimer{nullptr};
   QTimer *m_visualizerTimer{nullptr};
   QVariantList m_visualizerBands;
+  QVariantList m_visualizerPeaks;
   QVariantList m_visualizerWaveform;
+  std::vector<float> m_visualizerPeakState;
   float m_visualizerLevel{0.0f};
+  uint64_t m_lyricsRequestGen{0};
 
   class QQmlApplicationEngine *m_qmlEngine{nullptr};
   class QTranslator *m_translator{nullptr};

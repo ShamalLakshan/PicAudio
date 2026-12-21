@@ -150,7 +150,7 @@ Dialog {
                     }
 
                     Text {
-                        text: "Lightweight High-Fidelity Music Player"
+                        text: "Lightweight Music Player"
                         font.pixelSize: Theme.fontSizeSmall
                         color: Theme.textMuted
                     }

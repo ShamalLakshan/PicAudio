@@ -139,51 +139,36 @@ Dialog {
                             anchors.centerIn: parent
                             spacing: 4
 
-                            Rectangle {
-                                Layout.preferredHeight: Math.round(20 * Theme.uiScale)
-                                Layout.preferredWidth: barsText.implicitWidth + 12
-                                radius: Math.round(3 * Theme.uiScale)
-                                color: bridge.visualizerStyle === 1 ? Theme.selection : "transparent"
-                                border.color: bridge.visualizerStyle === 1 ? Theme.accent : "transparent"
-                                border.width: 1
+                            Repeater {
+                                model: [
+                                    { idx: 1, label: "Spectrum" },
+                                    { idx: 2, label: "Mirror" },
+                                    { idx: 0, label: "Wave" },
+                                    { idx: 3, label: "Radial" }
+                                ]
+                                delegate: Rectangle {
+                                    required property var modelData
+                                    Layout.preferredHeight: Math.round(20 * Theme.uiScale)
+                                    Layout.preferredWidth: sText.implicitWidth + 12
+                                    radius: Math.round(3 * Theme.uiScale)
+                                    color: bridge.visualizerStyle === modelData.idx ? Theme.selection : "transparent"
+                                    border.color: bridge.visualizerStyle === modelData.idx ? Theme.accent : "transparent"
+                                    border.width: 1
 
-                                Text {
-                                    id: barsText
-                                    anchors.centerIn: parent
-                                    text: "Bars / Spectrum"
-                                    font.pixelSize: Math.round(10 * Theme.uiScale)
-                                    font.bold: bridge.visualizerStyle === 1
-                                    color: bridge.visualizerStyle === 1 ? Theme.accent : Theme.textSecondary
-                                }
+                                    Text {
+                                        id: sText
+                                        anchors.centerIn: parent
+                                        text: modelData.label
+                                        font.pixelSize: Math.round(10 * Theme.uiScale)
+                                        font.bold: bridge.visualizerStyle === modelData.idx
+                                        color: bridge.visualizerStyle === modelData.idx ? Theme.accent : Theme.textSecondary
+                                    }
 
-                                MouseArea {
-                                    anchors.fill: parent
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: bridge.setVisualizerStyle(1)
-                                }
-                            }
-
-                            Rectangle {
-                                Layout.preferredHeight: Math.round(20 * Theme.uiScale)
-                                Layout.preferredWidth: waveText.implicitWidth + 12
-                                radius: Math.round(3 * Theme.uiScale)
-                                color: bridge.visualizerStyle === 0 ? Theme.selection : "transparent"
-                                border.color: bridge.visualizerStyle === 0 ? Theme.accent : "transparent"
-                                border.width: 1
-
-                                Text {
-                                    id: waveText
-                                    anchors.centerIn: parent
-                                    text: "Fluid Wave"
-                                    font.pixelSize: Math.round(10 * Theme.uiScale)
-                                    font.bold: bridge.visualizerStyle === 0
-                                    color: bridge.visualizerStyle === 0 ? Theme.accent : Theme.textSecondary
-                                }
-
-                                MouseArea {
-                                    anchors.fill: parent
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: bridge.setVisualizerStyle(0)
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: bridge.setVisualizerStyle(modelData.idx)
+                                    }
                                 }
                             }
                         }
@@ -215,7 +200,7 @@ Dialog {
                 }
             }
 
-            // Real-Time Visualizer Stage
+            // Visualizer area
             Rectangle {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
@@ -268,7 +253,7 @@ Dialog {
                         Layout.fillWidth: true
                         text: bridge.currentTrackTitle.length > 0
                               ? (bridge.currentTrackTitle + " — " + bridge.currentArtist)
-                              : qsTr("Playback Suspended")
+                              : qsTr("No track playing")
                         font.pixelSize: Theme.fontSizeSmall
                         font.bold: bridge.isPlaying
                         color: bridge.isPlaying ? Theme.textPrimary : Theme.textMuted
@@ -276,15 +261,15 @@ Dialog {
                     }
 
                     Text {
-                        text: bridge.isPlaying ? "60 FPS • Real-Time Engine" : "Idle"
+                        text: bridge.isPlaying ? qsTr("Playing") : qsTr("Idle")
                         font.pixelSize: Math.round(10 * Theme.uiScale)
                         color: bridge.isPlaying ? Theme.accent : Theme.textMuted
                     }
 
                     StyledButton {
-                        text: "Now Playing Stage"
+                        text: "Now Playing"
                         ToolTip.visible: hovered || activeFocus
-                        ToolTip.text: "Switch main window to Now Playing stage"
+                        ToolTip.text: "Switch main window to Now Playing"
                         onClicked: {
                             root.close();
                             bridge.openVisualizerView();

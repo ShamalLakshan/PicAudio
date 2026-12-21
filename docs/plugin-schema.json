@@ -50,13 +50,17 @@
       "items": {
         "type": "string",
         "enum": [
-          "visualizer",
+          "playback_events",
           "lyrics",
           "scrobbler",
+          "metadata_enricher",
+          "library_events",
           "dsp",
-          "library",
+          "visualizer",
           "theme",
-          "ui"
+          "ui",
+          "codec",
+          "settings"
         ]
       },
       "uniqueItems": true,

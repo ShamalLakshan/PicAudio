@@ -496,30 +496,11 @@ TEST_F(SettingsTest, MetadataAndScrobblingSettings) {
 
   QtBridge bridge(player, library, &themeLoader);
 
-  // Last.fm
-  bridge.setLastfmEnabled(true);
-  EXPECT_TRUE(bridge.lastfmEnabled());
-  bridge.setLastfmUsername("audiophile_user");
-  EXPECT_EQ(bridge.lastfmUsername(), "audiophile_user");
-  bridge.setLastfmSessionKey("session_token_12345");
-  EXPECT_EQ(bridge.lastfmSessionKey(), "session_token_12345");
-
-  // ListenBrainz
-  bridge.setListenbrainzEnabled(true);
-  EXPECT_TRUE(bridge.listenbrainzEnabled());
-  bridge.setListenbrainzToken("lb_api_key_abc");
-  EXPECT_EQ(bridge.listenbrainzToken(), "lb_api_key_abc");
-  bridge.setListenbrainzApiUrl("https://custom.listenbrainz.instance/api/");
-  EXPECT_EQ(bridge.listenbrainzApiUrl(),
-            "https://custom.listenbrainz.instance/api/");
-
-  // Thresholds & Cache
+  // Play / Scrobble Thresholds
   bridge.setScrobbleThresholdPercent(75);
   EXPECT_EQ(bridge.scrobbleThresholdPercent(), 75);
   bridge.setScrobbleThresholdTimeSec(180);
   EXPECT_EQ(bridge.scrobbleThresholdTimeSec(), 180);
-  bridge.setOfflineScrobbleCache(false);
-  EXPECT_FALSE(bridge.offlineScrobbleCache());
 
   // Lyrics
   bridge.setLyricsProviderOrder("Embedded USLT/SYLT tags first");
@@ -556,14 +537,14 @@ TEST_F(SettingsTest, DiagnosticsAndFactoryReset) {
   // Reset to defaults
   bridge.setLanguage("Japanese");
   bridge.setBaseFontSize(18);
-  bridge.setLastfmEnabled(true);
+  bridge.setScrobbleThresholdPercent(80);
   bridge.setLoggingVerbosity("Error");
 
   bridge.resetAllSettingsToDefaults();
 
   EXPECT_EQ(bridge.language(), "System Default");
   EXPECT_EQ(bridge.baseFontSize(), 11);
-  EXPECT_FALSE(bridge.lastfmEnabled());
+  EXPECT_EQ(bridge.scrobbleThresholdPercent(), 50);
   EXPECT_EQ(bridge.loggingVerbosity(), "Info");
   EXPECT_TRUE(bridge.globalMediaKeysEnabled());
 }

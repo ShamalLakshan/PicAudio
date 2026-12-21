@@ -53,6 +53,36 @@ target_link_libraries(picaudio_tests PRIVATE
     ${GTEST_LIBRARIES}
 )
 
+add_library(test_headless_plugin SHARED
+    plugins/test_headless_plugin.c
+)
+target_compile_definitions(test_headless_plugin PRIVATE PICAUDIO_PLUGIN_BUILD)
+target_link_libraries(test_headless_plugin PRIVATE picaudio_sdk)
+set_target_properties(test_headless_plugin PROPERTIES
+    AUTOMOC OFF
+    AUTOUIC OFF
+    AUTORCC OFF
+    PREFIX ""
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test_plugins/test_headless"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test_plugins/test_headless"
+)
+
+add_library(test_ui_theme_plugin SHARED
+    plugins/test_ui_theme_plugin.c
+)
+target_compile_definitions(test_ui_theme_plugin PRIVATE PICAUDIO_PLUGIN_BUILD)
+target_link_libraries(test_ui_theme_plugin PRIVATE picaudio_sdk)
+set_target_properties(test_ui_theme_plugin PROPERTIES
+    AUTOMOC OFF
+    AUTOUIC OFF
+    AUTORCC OFF
+    PREFIX ""
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test_plugins/test_ui_theme"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test_plugins/test_ui_theme"
+)
+
+add_dependencies(picaudio_tests test_headless_plugin test_ui_theme_plugin)
+
 include(CTest)
 add_test(NAME PicAudioUnitTests COMMAND picaudio_tests)
 add_test(NAME PicAudioBinaryQmlValidation COMMAND PicAudio --check-qml)

@@ -325,7 +325,7 @@ public:
   // Buffer Health & Diagnostics (Issue #43)
   virtual float getBufferFillPercentage() const { return 0.0f; }
   virtual std::string getActiveDecoderName() const {
-    return "Direct In-Process / FLAC";
+    return "FFmpeg";
   }
 };
 

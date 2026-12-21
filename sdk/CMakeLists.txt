@@ -18,8 +18,6 @@ target_include_directories(picaudio_sdk INTERFACE
     $<INSTALL_INTERFACE:include>
 )
 
-add_library(parakeet_sdk ALIAS picaudio_sdk)
-
 install(TARGETS picaudio_sdk EXPORT PicAudioSdkConfig)
 install(DIRECTORY include/ DESTINATION include)
 install(DIRECTORY cmake/ DESTINATION share/picaudio/cmake)

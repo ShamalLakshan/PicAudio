@@ -100,7 +100,7 @@ Dialog {
                         }
 
                         Text {
-                            text: "Audiophile matrix routing, downmix (ITU-R BS.775), and upmixing for Mono, Stereo, 5.1, and 7.1"
+                            text: "Channel routing, downmix (ITU-R BS.775), and upmixing for Mono, Stereo, 5.1, and 7.1"
                             font.pixelSize: Theme.fontSizeSmall - 1
                             color: Theme.textMuted
                             elide: Text.ElideRight

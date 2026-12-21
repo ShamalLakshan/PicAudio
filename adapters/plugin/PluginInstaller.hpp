@@ -99,13 +99,23 @@ public:
    */
   static int processPendingRemovals(const QString &pluginsDir);
 
-private:
   /**
-   * @brief Validate that an archive entry relative path does not attempt path
-   * traversal.
+   * @brief Validate that a relative path does not escape its root directory.
    */
   [[nodiscard]] static bool isSafeRelativePath(const QString &relativePath);
 
+  /**
+   * @brief Locate a plugin shared library inside a plugin folder.
+   * @param pluginDir Plugin directory path.
+   * @param entryPoint Optional manifest entryPoint relative path.
+   * @param pluginId Plugin identifier used for name matching fallback.
+   * @return Absolute path to matching binary, or empty string if missing.
+   */
+  [[nodiscard]] static QString findPluginBinary(const QString &pluginDir,
+                                                const QString &entryPoint,
+                                                const QString &pluginId);
+
+private:
   /**
    * @brief Determine if a directory name matches a known platform directory.
    */
