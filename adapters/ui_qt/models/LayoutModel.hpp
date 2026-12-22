@@ -154,6 +154,7 @@ public:
   Q_INVOKABLE void resetToDefaultLayout();
   Q_INVOKABLE void saveLayoutProfile(const QString &profileName = "default");
   Q_INVOKABLE bool loadLayoutProfile(const QString &profileName = "default");
+  void setAutoSave(bool enabled);
 
 signals:
   void layoutChanged();
@@ -163,6 +164,7 @@ signals:
 private:
   void initializeDefaultZones();
   void registerAllModularElements();
+  void autoPersistIfEnabled();
   [[nodiscard]] LayoutZone *findZone(const QString &zoneId);
   [[nodiscard]] const LayoutZone *findZone(const QString &zoneId) const;
   [[nodiscard]] LayoutElement *findElement(const QString &elementId);
@@ -171,4 +173,5 @@ private:
   QMap<QString, LayoutElement> m_allElements;
   QVariantMap m_activeOverrides;
   QString m_currentPreset{"studio"};
+  bool m_autoSave{false};
 };

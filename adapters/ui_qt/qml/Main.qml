@@ -40,9 +40,112 @@ ApplicationWindow {
     property string selectedArtistFilter: "All"
     property int rightPanelTab: 0 // 0: Properties, 1: Queue
     property string activePlaylistName: bridge.activePlaylistName
+    property bool _syncingLayout: false
+    property bool leftAutoDrawerOpen: false
+    property bool rightAutoDrawerOpen: false
 
-    onShowLeftPanelChanged: bridge.showLeftPanel = showLeftPanel
-    onShowRightPanelChanged: bridge.showRightPanel = showRightPanel
+    // Helper object forwarding sidebar/widget events back to Main.qml
+    readonly property var panelCallbacks: ({
+        activeNavSection: function() { return root.activeNavSection; },
+        activePlaylistName: function() { return root.activePlaylistName; },
+        onNavSectionSelected: function(nav, mode) {
+            root.activeNavSection = nav;
+            if (nav !== 5 && nav !== 6) {
+                root.activePlaylistName = "";
+            } else if (nav === 6) {
+                root.activePlaylistName = "Favorites";
+            }
+        },
+        onPlaylistSelected: function(name) {
+            root.activeNavSection = 5;
+            root.activePlaylistName = name;
+        },
+        onSwitchToNowPlaying: function() {
+            root.activePlaylistName = "";
+            root.switchToNowPlaying();
+        },
+        onShowColumnBrowser: function(show) {
+            root.showColumnBrowser = show;
+            if (bridge.layoutModel) {
+                bridge.layoutModel.columnBrowserVisible = show;
+            }
+        },
+        onAddMusicFolder: function() { folderDialog.open(); },
+        onOpenArrangePanels: function() { arrangePanelsDialogInstance.open(); },
+        onOpenPreferences: function() { preferencesDialog.open(); },
+        onFolderContextMenu: function(path) {
+            folderContextMenu.targetFolderPath = path;
+            folderContextMenu.popup();
+        },
+        onPlaylistContextMenu: function(name, isSmart) {
+            playlistContextMenu.targetPlaylistName = name;
+            playlistContextMenu.targetPlaylistIsSmart = isSmart;
+            playlistContextMenu.popup();
+        },
+        onExplorerContextMenu: function() { explorerContextMenu.popup(); }
+    })
+
+    function syncFromLayoutModel() {
+        if (!bridge || !bridge.layoutModel || root._syncingLayout) return;
+        root._syncingLayout = true;
+        var leftVisible = bridge.layoutModel.effectiveLeftSidebarMode === "permanent";
+        var rightVisible = bridge.layoutModel.effectiveRightSidebarMode === "permanent";
+        if (root.showLeftPanel !== leftVisible) {
+            root.showLeftPanel = leftVisible;
+            bridge.showLeftPanel = leftVisible;
+        }
+        if (root.showRightPanel !== rightVisible) {
+            root.showRightPanel = rightVisible;
+            bridge.showRightPanel = rightVisible;
+        }
+        if (bridge.layoutModel.effectiveLeftSidebarMode !== "auto_open") {
+            root.leftAutoDrawerOpen = false;
+        }
+        if (bridge.layoutModel.effectiveRightSidebarMode !== "auto_open") {
+            root.rightAutoDrawerOpen = false;
+        }
+        root._syncingLayout = false;
+    }
+
+    function setSidebarShown(side, show) {
+        if (root._syncingLayout) return;
+        root._syncingLayout = true;
+        if (side === "left") {
+            root.showLeftPanel = show;
+            bridge.showLeftPanel = show;
+            if (bridge.layoutModel) {
+                bridge.layoutModel.setZoneMode("leftSidebar", show ? "permanent" : "hidden");
+            }
+        } else {
+            root.showRightPanel = show;
+            bridge.showRightPanel = show;
+            if (bridge.layoutModel) {
+                bridge.layoutModel.setZoneMode("rightSidebar", show ? "permanent" : "hidden");
+            }
+        }
+        root._syncingLayout = false;
+    }
+
+    onShowLeftPanelChanged: {
+        if (!root._syncingLayout) {
+            root._syncingLayout = true;
+            bridge.showLeftPanel = showLeftPanel;
+            if (bridge.layoutModel) {
+                bridge.layoutModel.setZoneMode("leftSidebar", showLeftPanel ? "permanent" : "hidden");
+            }
+            root._syncingLayout = false;
+        }
+    }
+    onShowRightPanelChanged: {
+        if (!root._syncingLayout) {
+            root._syncingLayout = true;
+            bridge.showRightPanel = showRightPanel;
+            if (bridge.layoutModel) {
+                bridge.layoutModel.setZoneMode("rightSidebar", showRightPanel ? "permanent" : "hidden");
+            }
+            root._syncingLayout = false;
+        }
+    }
     onShowColumnBrowserChanged: bridge.showColumnBrowser = showColumnBrowser
     onActiveNavSectionChanged: bridge.activeNavSection = activeNavSection
     onActivePlaylistNameChanged: bridge.activePlaylistName = activePlaylistName
@@ -76,13 +179,46 @@ ApplicationWindow {
                 root.visibility = Window.Maximized;
             }
         }
-        root.showLeftPanel = bridge.showLeftPanel;
-        root.showRightPanel = bridge.showRightPanel;
+        if (bridge.layoutModel) {
+            root.syncFromLayoutModel();
+        } else {
+            root.showLeftPanel = bridge.showLeftPanel;
+            root.showRightPanel = bridge.showRightPanel;
+        }
         root.showColumnBrowser = bridge.showColumnBrowser;
         root.activeNavSection = bridge.activeNavSection;
         root.activePlaylistName = bridge.activePlaylistName;
         if (root.activePlaylistName && root.activePlaylistName.length > 0) {
             bridge.openPlaylist(root.activePlaylistName);
+        }
+    }
+
+    Connections {
+        target: bridge ? bridge.layoutModel : null
+        function onLayoutChanged() {
+            root.syncFromLayoutModel();
+        }
+    }
+
+    Timer {
+        id: leftDrawerCloseTimer
+        interval: 260
+        repeat: false
+        onTriggered: {
+            if (!leftEdgeHover.hovered && !leftDrawerHover.hovered) {
+                root.leftAutoDrawerOpen = false;
+            }
+        }
+    }
+
+    Timer {
+        id: rightDrawerCloseTimer
+        interval: 260
+        repeat: false
+        onTriggered: {
+            if (!rightEdgeHover.hovered && !rightDrawerHover.hovered) {
+                root.rightAutoDrawerOpen = false;
+            }
         }
     }
 
@@ -127,7 +263,7 @@ ApplicationWindow {
     }
 
     // Focus isolation state
-    readonly property bool isAnyDialogOpen: preferencesDialog.visible || tagEditorDialog.visible || openUrlDialog.visible || shortcutsDialog.visible || diagnosticsDialog.visible || channelMatrixDialog.visible || aboutDialog.visible || sleepTimerDialog.visible || newPlaylistDialog.visible || renamePlaylistDialog.visible || deleteConfirmDialog.visible || libraryHealthDialog.visible || smartPlaylistRuleDialog.visible || (equalizerOverlay && equalizerOverlay.visible)
+    readonly property bool isAnyDialogOpen: preferencesDialog.visible || tagEditorDialog.visible || openUrlDialog.visible || shortcutsDialog.visible || diagnosticsDialog.visible || channelMatrixDialog.visible || arrangePanelsDialogInstance.visible || viewConfigDialogInstance.visible || aboutDialog.visible || sleepTimerDialog.visible || newPlaylistDialog.visible || renamePlaylistDialog.visible || deleteConfirmDialog.visible || libraryHealthDialog.visible || smartPlaylistRuleDialog.visible || (equalizerOverlay && equalizerOverlay.visible)
     readonly property bool isTextInputFocused: (root.activeFocusItem !== null) && ((root.activeFocusItem.echoMode !== undefined) || (root.activeFocusItem.cursorPosition !== undefined) || (root.activeFocusItem.text !== undefined && root.activeFocusItem.readOnly !== undefined && !root.activeFocusItem.readOnly))
     readonly property bool isInputActive: topToolbar.isSearchActiveFocus || isAnyDialogOpen || isTextInputFocused
 
@@ -260,6 +396,7 @@ ApplicationWindow {
 
     FloatingWindow {
         id: floatingWindowInstance
+        panelCallbacks: root.panelCallbacks
     }
 
     VisualizerDialog {
@@ -905,272 +1042,473 @@ ApplicationWindow {
         // 1px divider
         Rectangle { Layout.fillWidth: true; height: 1; color: Theme.panelBorder }
 
-        // Toolbar
+        // Toolbar (Header Bar Zone)
         TopToolbar {
             id: topToolbar
             showLeftPanel: root.showLeftPanel
             showRightPanel: root.showRightPanel
+            visible: !bridge.layoutModel || (bridge.layoutModel.effectiveHeaderBarVisible &&
+                     (bridge.layoutModel.hasElement("headerBar", "search_box") ||
+                      bridge.layoutModel.hasElement("headerBar", "command_toolbar")))
             onRequestOpenFolderDialog: folderDialog.open()
             onRequestPreferences: preferencesDialog.open()
             onRequestArrangePanels: arrangePanelsDialogInstance.open()
             onRequestCustomizeView: viewConfigDialogInstance.open()
-            onToggleLeftPanel: root.showLeftPanel = !root.showLeftPanel
-            onToggleRightPanel: root.showRightPanel = !root.showRightPanel
+            onToggleLeftPanel: root.setSidebarShown("left", !root.showLeftPanel)
+            onToggleRightPanel: root.setSidebarShown("right", !root.showRightPanel)
         }
 
         // 1px divider
-        Rectangle { Layout.fillWidth: true; height: 1; color: Theme.panelBorder }
+        Rectangle {
+            Layout.fillWidth: true
+            height: 1
+            color: Theme.panelBorder
+            visible: topToolbar.visible
+        }
 
-        // Tabs Bar Header Component (Issue #74)
+        // Tabs Bar (Header Bar Zone)
         TabsBar {
             id: headerTabsBar
             Layout.fillWidth: true
+            visible: !bridge.layoutModel || (bridge.layoutModel.effectiveHeaderBarVisible &&
+                     bridge.layoutModel.hasElement("headerBar", "tabs_bar"))
         }
 
         // 1px divider
-        Rectangle { Layout.fillWidth: true; height: 1; color: Theme.panelBorder }
-
-        // Top Panel Zone (Issue #72)
         Rectangle {
-            id: topPanelZone
             Layout.fillWidth: true
-            Layout.preferredHeight: bridge.layoutModel.topPanelHeight
-            visible: bridge.layoutModel.effectiveTopPanelVisible
-            color: Theme.surface
-            border.color: Theme.panelBorder
-            border.width: 1
-            clip: true
+            height: 1
+            color: Theme.panelBorder
+            visible: headerTabsBar.visible
+        }
 
-            WaveVisualizer {
-                anchors.fill: parent
-                anchors.margins: 4
-            }
+        // Top Strip Zone
+        DockZoneHost {
+            id: topPanelZone
+            zoneId: "topPanel"
+            orientation: Qt.Horizontal
+            panelCallbacks: root.panelCallbacks
+            Layout.fillWidth: true
+            Layout.preferredHeight: Math.max(44, Math.min(280, Math.round(bridge.layoutModel ? bridge.layoutModel.topPanelHeight : 72)))
+            visible: bridge.layoutModel ? bridge.layoutModel.effectiveTopPanelVisible : false
         }
 
         // 1px divider
-        Rectangle { Layout.fillWidth: true; height: 1; color: Theme.panelBorder }
+        Rectangle {
+            Layout.fillWidth: true
+            height: 1
+            color: Theme.panelBorder
+            visible: topPanelZone.visible
+        }
 
         // Main workspace
-        RowLayout {
+        Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            spacing: 0
 
-            // Left panel
-            LeftSidebar {
-                activeNavSection: root.activeNavSection
-                activePlaylistName: root.activePlaylistName
-                visible: root.showLeftPanel
-                onNavSectionSelected: (nav, mode) => {
-                    root.activeNavSection = nav;
-                    if (nav !== 5 && nav !== 6) {
-                        root.activePlaylistName = "";
-                    } else if (nav === 6) {
-                        root.activePlaylistName = "Favorites";
+            RowLayout {
+                anchors.fill: parent
+                spacing: 0
+
+                // Left Sidebar Zone (permanent mode)
+                DockZoneHost {
+                    id: leftSidebarZone
+                    zoneId: "leftSidebar"
+                    orientation: Qt.Vertical
+                    panelCallbacks: root.panelCallbacks
+                    Layout.preferredWidth: Math.max(140, Math.min(450, Math.round(bridge.layoutModel ? bridge.layoutModel.leftSidebarWidth : bridge.leftPanelWidth)))
+                    Layout.fillHeight: true
+                    visible: bridge.layoutModel ? (bridge.layoutModel.effectiveLeftSidebarMode === "permanent") : root.showLeftPanel
+                }
+
+                // Resizable splitter divider: Left Sidebar
+                Item {
+                    Layout.preferredWidth: 5
+                    Layout.fillHeight: true
+                    visible: leftSidebarZone.visible
+
+                    Rectangle {
+                        anchors.centerIn: parent
+                        width: 1
+                        height: parent.height
+                        color: leftSplitMouse.containsMouse ? Theme.accent : Theme.panelBorder
                     }
-                }
-                onPlaylistSelected: (name) => {
-                    root.activeNavSection = 5;
-                    root.activePlaylistName = name;
-                }
-                onRequestSwitchToNowPlaying: {
-                    root.activePlaylistName = "";
-                    root.switchToNowPlaying();
-                }
-                onRequestShowColumnBrowser: (show) => root.showColumnBrowser = show
-                onRequestAddMusicFolder: folderDialog.open()
-                onRequestFolderContextMenu: (path) => {
-                    folderContextMenu.targetFolderPath = path;
-                    folderContextMenu.popup();
-                }
-                onRequestPlaylistContextMenu: (name, isSmart) => {
-                    playlistContextMenu.targetPlaylistName = name;
-                    playlistContextMenu.targetPlaylistIsSmart = isSmart;
-                    playlistContextMenu.popup();
-                }
-                onRequestExplorerContextMenu: explorerContextMenu.popup()
-            }
 
-            // Resizable splitter divider: Left Library Explorer sidebar
-            Item {
-                Layout.preferredWidth: 5
-                Layout.fillHeight: true
-                visible: root.showLeftPanel
-
-                Rectangle {
-                    anchors.centerIn: parent
-                    width: 1
-                    height: parent.height
-                    color: leftSplitMouse.containsMouse ? Theme.accent : Theme.panelBorder
-                }
-
-                MouseArea {
-                    id: leftSplitMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.SplitHCursor
-                    property real startRootX: 0
-                    property int startWidth: 0
-                    onPressed: (mouse) => {
-                        var pt = mapToItem(root.contentItem, mouse.x, mouse.y);
-                        startRootX = pt.x;
-                        startWidth = bridge.leftPanelWidth;
-                    }
-                    onPositionChanged: (mouse) => {
-                        if (pressed) {
+                    MouseArea {
+                        id: leftSplitMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.SplitHCursor
+                        property real startRootX: 0
+                        property int startWidth: 0
+                        onPressed: (mouse) => {
                             var pt = mapToItem(root.contentItem, mouse.x, mouse.y);
-                            var delta = pt.x - startRootX;
-                            bridge.leftPanelWidth = Math.max(140, Math.min(450, Math.round(startWidth + delta)));
+                            startRootX = pt.x;
+                            startWidth = Math.round(bridge.layoutModel ? bridge.layoutModel.leftSidebarWidth : bridge.leftPanelWidth);
                         }
-                    }
-                    onDoubleClicked: bridge.leftPanelWidth = 210
-                }
-            }
-
-            // Left Main Panel (Zone 4)
-            ThumbnailBrowserView {
-                id: leftMainPanelZone
-                Layout.preferredWidth: bridge.layoutModel.leftMainPanelWidth
-                Layout.fillHeight: true
-                visible: bridge.layoutModel.effectiveLeftMainPanelVisible
-            }
-
-            // Center panel
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                color: Theme.surface
-
-                ColumnLayout {
-                    anchors.fill: parent
-                    spacing: 0
-
-                    // Sub-toolbar
-                    ViewSubToolbar {
-                        showColumnBrowser: bridge.layoutModel ? bridge.layoutModel.columnBrowserVisible : false
-                        activeLetterFilter: root.activeLetterFilter
-                        onToggleColumnBrowser: {
+                        onPositionChanged: (mouse) => {
+                            if (pressed) {
+                                var pt = mapToItem(root.contentItem, mouse.x, mouse.y);
+                                var delta = pt.x - startRootX;
+                                var newW = Math.max(140, Math.min(450, Math.round(startWidth + delta)));
+                                bridge.leftPanelWidth = newW;
+                                if (bridge.layoutModel) {
+                                    bridge.layoutModel.leftSidebarWidth = newW;
+                                }
+                            }
+                        }
+                        onDoubleClicked: {
+                            bridge.leftPanelWidth = 240;
                             if (bridge.layoutModel) {
-                                bridge.layoutModel.columnBrowserVisible = !bridge.layoutModel.columnBrowserVisible;
+                                bridge.layoutModel.leftSidebarWidth = 240;
                             }
                         }
-                        onLetterFilterSelected: (letter) => {
-                            root.activeLetterFilter = letter;
-                            bridge.filterByLetter(letter);
-                            if (bridge.tabModel) {
-                                bridge.tabModel.updateActiveJumpBarLetter(letter);
-                            }
-                        }
-                        onRequestCustomizeView: viewConfigDialogInstance.open()
+                    }
+                }
+
+                // Inner Left Panel Zone
+                DockZoneHost {
+                    id: leftMainPanelZone
+                    zoneId: "leftMainPanel"
+                    orientation: Qt.Vertical
+                    panelCallbacks: root.panelCallbacks
+                    Layout.preferredWidth: Math.max(140, Math.min(460, Math.round(bridge.layoutModel ? bridge.layoutModel.leftMainPanelWidth : 210)))
+                    Layout.fillHeight: true
+                    visible: bridge.layoutModel ? bridge.layoutModel.effectiveLeftMainPanelVisible : false
+                }
+
+                // Resizable splitter divider: Inner Left Panel
+                Item {
+                    Layout.preferredWidth: 5
+                    Layout.fillHeight: true
+                    visible: leftMainPanelZone.visible
+
+                    Rectangle {
+                        anchors.centerIn: parent
+                        width: 1
+                        height: parent.height
+                        color: leftMainSplitMouse.containsMouse ? Theme.accent : Theme.panelBorder
                     }
 
-                    // Main workspace host (dynamically renders active tab view)
-                    MainWorkspaceHost {
-                        id: mainWorkspaceHost
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        onRequestColumnHeaderContextMenu: (colKey, colTitle) => {
-                            columnHeaderContextMenu.targetColumnKey = colKey;
-                            columnHeaderContextMenu.targetColumnTitle = colTitle;
-                            columnHeaderContextMenu.popup();
+                    MouseArea {
+                        id: leftMainSplitMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.SplitHCursor
+                        property real startRootX: 0
+                        property int startWidth: 0
+                        onPressed: (mouse) => {
+                            var pt = mapToItem(root.contentItem, mouse.x, mouse.y);
+                            startRootX = pt.x;
+                            startWidth = Math.round(bridge.layoutModel.leftMainPanelWidth);
                         }
-                        onRequestViewportContextMenu: {
-                            viewportContextMenu.popup();
+                        onPositionChanged: (mouse) => {
+                            if (pressed && bridge.layoutModel) {
+                                var pt = mapToItem(root.contentItem, mouse.x, mouse.y);
+                                bridge.layoutModel.leftMainPanelWidth = Math.max(140, Math.min(460, Math.round(startWidth + (pt.x - startRootX))));
+                            }
                         }
-                        onRequestTrackContextMenu: (targetTracks, targetTrack, targetFilePath, targetTitle, targetArtist, isPlView, plName) => {
-                            trackContextMenu.targetTracks = targetTracks;
-                            trackContextMenu.targetTrack = targetTrack;
-                            trackContextMenu.targetFilePath = targetFilePath;
-                            trackContextMenu.targetTitle = targetTitle;
-                            trackContextMenu.targetArtist = targetArtist;
-                            trackContextMenu.isPlaylistView = isPlView;
-                            trackContextMenu.currentPlaylistName = plName;
-                            trackContextMenu.popup();
+                        onDoubleClicked: {
+                            if (bridge.layoutModel) bridge.layoutModel.leftMainPanelWidth = 210;
                         }
-                        onRequestAlbumContextMenu: (title, artist) => {
-                            albumContextMenu.targetAlbumTitle = title;
-                            albumContextMenu.targetAlbumArtist = artist;
-                            albumContextMenu.popup();
+                    }
+                }
+
+                // Main View Zone (Center)
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    color: Theme.surface
+
+                    ColumnLayout {
+                        anchors.fill: parent
+                        spacing: 0
+
+                        // Sub-toolbar
+                        ViewSubToolbar {
+                            showColumnBrowser: bridge.layoutModel ? bridge.layoutModel.columnBrowserVisible : false
+                            activeLetterFilter: root.activeLetterFilter
+                            onToggleColumnBrowser: {
+                                if (bridge.layoutModel) {
+                                    bridge.layoutModel.columnBrowserVisible = !bridge.layoutModel.columnBrowserVisible;
+                                }
+                            }
+                            onLetterFilterSelected: (letter) => {
+                                root.activeLetterFilter = letter;
+                                bridge.filterByLetter(letter);
+                                if (bridge.tabModel) {
+                                    bridge.tabModel.updateActiveJumpBarLetter(letter);
+                                }
+                            }
+                            onRequestCustomizeView: viewConfigDialogInstance.open()
                         }
-                        onRequestExpandAlbum: (album, artist) => {
-                            root.switchToExpandedView(album, artist);
+
+                        // Main workspace host (dynamically renders active tab view)
+                        MainWorkspaceHost {
+                            id: mainWorkspaceHost
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            onRequestColumnHeaderContextMenu: (colKey, colTitle) => {
+                                columnHeaderContextMenu.targetColumnKey = colKey;
+                                columnHeaderContextMenu.targetColumnTitle = colTitle;
+                                columnHeaderContextMenu.popup();
+                            }
+                            onRequestViewportContextMenu: {
+                                viewportContextMenu.popup();
+                            }
+                            onRequestTrackContextMenu: (targetTracks, targetTrack, targetFilePath, targetTitle, targetArtist, isPlView, plName) => {
+                                trackContextMenu.targetTracks = targetTracks;
+                                trackContextMenu.targetTrack = targetTrack;
+                                trackContextMenu.targetFilePath = targetFilePath;
+                                trackContextMenu.targetTitle = targetTitle;
+                                trackContextMenu.targetArtist = targetArtist;
+                                trackContextMenu.isPlaylistView = isPlView;
+                                trackContextMenu.currentPlaylistName = plName;
+                                trackContextMenu.popup();
+                            }
+                            onRequestAlbumContextMenu: (title, artist) => {
+                                albumContextMenu.targetAlbumTitle = title;
+                                albumContextMenu.targetAlbumArtist = artist;
+                                albumContextMenu.popup();
+                            }
+                            onRequestExpandAlbum: (album, artist) => {
+                                root.switchToExpandedView(album, artist);
+                            }
+                        }
+                    }
+                }
+
+                // Resizable splitter divider: Inner Right Panel
+                Item {
+                    Layout.preferredWidth: 5
+                    Layout.fillHeight: true
+                    visible: rightMainPanelZone.visible
+
+                    Rectangle {
+                        anchors.centerIn: parent
+                        width: 1
+                        height: parent.height
+                        color: rightMainSplitMouse.containsMouse ? Theme.accent : Theme.panelBorder
+                    }
+
+                    MouseArea {
+                        id: rightMainSplitMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.SplitHCursor
+                        property real startRootX: 0
+                        property int startWidth: 0
+                        onPressed: (mouse) => {
+                            var pt = mapToItem(root.contentItem, mouse.x, mouse.y);
+                            startRootX = pt.x;
+                            startWidth = Math.round(bridge.layoutModel.rightMainPanelWidth);
+                        }
+                        onPositionChanged: (mouse) => {
+                            if (pressed && bridge.layoutModel) {
+                                var pt = mapToItem(root.contentItem, mouse.x, mouse.y);
+                                bridge.layoutModel.rightMainPanelWidth = Math.max(160, Math.min(460, Math.round(startWidth - (pt.x - startRootX))));
+                            }
+                        }
+                        onDoubleClicked: {
+                            if (bridge.layoutModel) bridge.layoutModel.rightMainPanelWidth = 240;
+                        }
+                    }
+                }
+
+                // Inner Right Panel Zone
+                DockZoneHost {
+                    id: rightMainPanelZone
+                    zoneId: "rightMainPanel"
+                    orientation: Qt.Vertical
+                    panelCallbacks: root.panelCallbacks
+                    Layout.preferredWidth: Math.max(160, Math.min(460, Math.round(bridge.layoutModel ? bridge.layoutModel.rightMainPanelWidth : 240)))
+                    Layout.fillHeight: true
+                    visible: bridge.layoutModel ? bridge.layoutModel.effectiveRightMainPanelVisible : false
+                }
+
+                // Resizable splitter divider: Right Sidebar
+                Item {
+                    Layout.preferredWidth: 5
+                    Layout.fillHeight: true
+                    visible: rightSidebarZone.visible
+
+                    Rectangle {
+                        anchors.centerIn: parent
+                        width: 1
+                        height: parent.height
+                        color: rightSplitMouse.containsMouse ? Theme.accent : Theme.panelBorder
+                    }
+
+                    MouseArea {
+                        id: rightSplitMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.SplitHCursor
+                        property real startRootX: 0
+                        property int startWidth: 0
+                        onPressed: (mouse) => {
+                            var pt = mapToItem(root.contentItem, mouse.x, mouse.y);
+                            startRootX = pt.x;
+                            startWidth = Math.round(bridge.layoutModel ? bridge.layoutModel.rightSidebarWidth : bridge.rightPanelWidth);
+                        }
+                        onPositionChanged: (mouse) => {
+                            if (pressed) {
+                                var pt = mapToItem(root.contentItem, mouse.x, mouse.y);
+                                var delta = pt.x - startRootX;
+                                var newW = Math.max(200, Math.min(450, Math.round(startWidth - delta)));
+                                bridge.rightPanelWidth = newW;
+                                if (bridge.layoutModel) {
+                                    bridge.layoutModel.rightSidebarWidth = newW;
+                                }
+                            }
+                        }
+                        onDoubleClicked: {
+                            bridge.rightPanelWidth = 280;
+                            if (bridge.layoutModel) {
+                                bridge.layoutModel.rightSidebarWidth = 280;
+                            }
+                        }
+                    }
+                }
+
+                // Right Sidebar Zone (permanent mode)
+                DockZoneHost {
+                    id: rightSidebarZone
+                    zoneId: "rightSidebar"
+                    orientation: Qt.Vertical
+                    panelCallbacks: root.panelCallbacks
+                    Layout.preferredWidth: Math.max(200, Math.min(450, Math.round(bridge.layoutModel ? bridge.layoutModel.rightSidebarWidth : bridge.rightPanelWidth)))
+                    Layout.fillHeight: true
+                    visible: bridge.layoutModel ? (bridge.layoutModel.effectiveRightSidebarMode === "permanent") : root.showRightPanel
+                }
+            }
+
+            // Auto-hide hover trigger strip & slide-over drawer: Left Sidebar
+            Rectangle {
+                id: leftEdgeTrigger
+                anchors.left: parent.left
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                width: 8
+                z: 40
+                color: leftEdgeHover.hovered ? Theme.accent : Theme.panelBorder
+                opacity: leftEdgeHover.hovered ? 0.65 : 0.35
+                visible: bridge.layoutModel && bridge.layoutModel.effectiveLeftSidebarMode === "auto_open"
+
+                HoverHandler {
+                    id: leftEdgeHover
+                    onHoveredChanged: {
+                        if (hovered) {
+                            leftDrawerCloseTimer.stop();
+                            root.leftAutoDrawerOpen = true;
+                        } else {
+                            leftDrawerCloseTimer.restart();
                         }
                     }
                 }
             }
 
-            // Right Main Panel (Zone 6)
             Rectangle {
-                id: rightMainPanelZone
-                Layout.preferredWidth: bridge.layoutModel.rightMainPanelWidth
-                Layout.fillHeight: true
-                visible: bridge.layoutModel.effectiveRightMainPanelVisible
+                id: leftAutoDrawer
+                anchors.left: parent.left
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                width: Math.max(180, Math.min(420, Math.round(bridge.layoutModel ? bridge.layoutModel.leftSidebarWidth : 240)))
+                z: 45
                 color: Theme.surface
                 border.color: Theme.panelBorder
                 border.width: 1
-                clip: true
+                visible: bridge.layoutModel && bridge.layoutModel.effectiveLeftSidebarMode === "auto_open" && root.leftAutoDrawerOpen
 
-                Text {
-                    anchors.centerIn: parent
-                    anchors.margins: 12
-                    width: parent.width - 24
-                    text: (bridge.currentTrackLyrics && bridge.currentTrackLyrics.length > 0) ? bridge.currentTrackLyrics : qsTr("Lyrics / Track Details")
-                    color: Theme.textSecondary
-                    font.pixelSize: Theme.fontSizeSmall
-                    wrapMode: Text.WordWrap
-                    horizontalAlignment: Text.AlignHCenter
-                }
-            }
-
-            // Resizable splitter divider: Right Inspector panel
-            Item {
-                Layout.preferredWidth: 5
-                Layout.fillHeight: true
-                visible: root.showRightPanel
-
-                Rectangle {
-                    anchors.centerIn: parent
-                    width: 1
-                    height: parent.height
-                    color: rightSplitMouse.containsMouse ? Theme.accent : Theme.panelBorder
-                }
-
-                MouseArea {
-                    id: rightSplitMouse
+                DockZoneHost {
                     anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.SplitHCursor
-                    property real startRootX: 0
-                    property int startWidth: 0
-                    onPressed: (mouse) => {
-                        var pt = mapToItem(root.contentItem, mouse.x, mouse.y);
-                        startRootX = pt.x;
-                        startWidth = bridge.rightPanelWidth;
-                    }
-                    onPositionChanged: (mouse) => {
-                        if (pressed) {
-                            var pt = mapToItem(root.contentItem, mouse.x, mouse.y);
-                            var delta = pt.x - startRootX;
-                            bridge.rightPanelWidth = Math.max(200, Math.min(450, Math.round(startWidth - delta)));
+                    zoneId: "leftSidebar"
+                    orientation: Qt.Vertical
+                    panelCallbacks: root.panelCallbacks
+                }
+
+                HoverHandler {
+                    id: leftDrawerHover
+                    onHoveredChanged: {
+                        if (hovered) {
+                            leftDrawerCloseTimer.stop();
+                        } else {
+                            leftDrawerCloseTimer.restart();
                         }
                     }
-                    onDoubleClicked: bridge.rightPanelWidth = 270
                 }
             }
 
-            // Right panel
-            RightInspectorPanel {
-                currentTab: root.rightPanelTab
-                visible: root.showRightPanel
-                onTabChanged: (tab) => root.rightPanelTab = tab
+            // Auto-hide hover trigger strip & slide-over drawer: Right Sidebar
+            Rectangle {
+                id: rightEdgeTrigger
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                width: 8
+                z: 40
+                color: rightEdgeHover.hovered ? Theme.accent : Theme.panelBorder
+                opacity: rightEdgeHover.hovered ? 0.65 : 0.35
+                visible: bridge.layoutModel && bridge.layoutModel.effectiveRightSidebarMode === "auto_open"
+
+                HoverHandler {
+                    id: rightEdgeHover
+                    onHoveredChanged: {
+                        if (hovered) {
+                            rightDrawerCloseTimer.stop();
+                            root.rightAutoDrawerOpen = true;
+                        } else {
+                            rightDrawerCloseTimer.restart();
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                id: rightAutoDrawer
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                width: Math.max(220, Math.min(420, Math.round(bridge.layoutModel ? bridge.layoutModel.rightSidebarWidth : 280)))
+                z: 45
+                color: Theme.surface
+                border.color: Theme.panelBorder
+                border.width: 1
+                visible: bridge.layoutModel && bridge.layoutModel.effectiveRightSidebarMode === "auto_open" && root.rightAutoDrawerOpen
+
+                DockZoneHost {
+                    anchors.fill: parent
+                    zoneId: "rightSidebar"
+                    orientation: Qt.Vertical
+                    panelCallbacks: root.panelCallbacks
+                }
+
+                HoverHandler {
+                    id: rightDrawerHover
+                    onHoveredChanged: {
+                        if (hovered) {
+                            rightDrawerCloseTimer.stop();
+                        } else {
+                            rightDrawerCloseTimer.restart();
+                        }
+                    }
+                }
             }
         }
 
         // 1px divider
-        Rectangle { Layout.fillWidth: true; height: 1; color: Theme.panelBorder }
+        Rectangle {
+            Layout.fillWidth: true
+            height: 1
+            color: Theme.panelBorder
+            visible: bottomPlayerDeck.visible || bottomStatusBar.visible
+        }
 
-        // Transport controls
+        // Transport controls (Bottom Bar Zone)
         PlayerDeck {
+            id: bottomPlayerDeck
+            visible: !bridge.layoutModel || (bridge.layoutModel.effectiveBottomPanelVisible &&
+                     bridge.layoutModel.hasElement("bottomPanel", "player_controls"))
             showEqualizer: root.showEqualizer
             onRequestToggleEqualizer: root.showEqualizer = !root.showEqualizer
             onRequestSwitchToNowPlaying: root.switchToNowPlaying()
@@ -1189,9 +1527,11 @@ ApplicationWindow {
             }
         }
 
-        // Status bar
+        // Status bar (Bottom Bar Zone)
         StatusBar {
-            visible: showStatusBar
+            id: bottomStatusBar
+            visible: root.showStatusBar && (!bridge.layoutModel || (bridge.layoutModel.effectiveBottomPanelVisible &&
+                     bridge.layoutModel.hasElement("bottomPanel", "status_bar")))
         }
     }
 

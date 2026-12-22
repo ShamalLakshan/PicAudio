@@ -70,19 +70,14 @@ QtBridge::QtBridge(core::PlayerService &player, core::LibraryService &library,
 
   m_tabModel = new TabListModel(m_tabService.get(), this);
   m_layoutModel = new LayoutModel(this);
+  m_layoutModel->setAutoSave(true);
   m_viewRegistryModel = new ViewRegistryModel(this);
 
-  // Wire tab switch to layout overrides and data source scoping
+  // Tabs only switch the main panel source; sidebars and surrounding panels
+  // stay consistent across tabs.
   connect(m_tabModel, &TabListModel::tabSwitched, this,
           [this](int /*oldIndex*/, int /*newIndex*/, const QString &sourceId,
-                 const QString &viewId) {
-            applyTabSource(sourceId);
-            if (m_viewRegistryModel && m_layoutModel) {
-              QVariantMap overrides =
-                  m_viewRegistryModel->getPanelOverrides(viewId);
-              m_layoutModel->applyLayoutOverrides(overrides);
-            }
-          });
+                 const QString & /*viewId*/) { applyTabSource(sourceId); });
 
   // Wire layout preset changes to active tab view recommendations
   connect(
@@ -95,16 +90,9 @@ QtBridge::QtBridge(core::PlayerService &player, core::LibraryService &library,
         }
       });
 
-  // Apply initial layout overrides and source scoping for active tab
+  // Apply initial source scoping for active tab
   if (m_tabModel) {
     applyTabSource(m_tabModel->activeSourceId());
-    if (m_viewRegistryModel && m_layoutModel) {
-      QString initialViewId = m_tabModel->activeViewId();
-      if (!initialViewId.isEmpty()) {
-        m_layoutModel->applyLayoutOverrides(
-            m_viewRegistryModel->getPanelOverrides(initialViewId));
-      }
-    }
   }
 
   m_waveformExtractor = std::make_unique<adapters::WaveformExtractor>();

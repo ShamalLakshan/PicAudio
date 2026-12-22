@@ -50,12 +50,89 @@ void LayoutModel::registerAllModularElements() {
   reg("main_files_view", "Main Files Workspace View", "mainPanel");
 }
 
+namespace {
+
+const QStringList kOrderedZoneIds = {
+    "headerBar",      "topPanel",     "leftSidebar",
+    "leftMainPanel",  "mainPanel",    "rightMainPanel",
+    "rightSidebar",   "bottomPanel",  "floatingWindow"};
+
+QString zoneDescription(const QString &zoneId) {
+  if (zoneId == "headerBar")
+    return "Top strip holding the toolbar, search box, and view tabs.";
+  if (zoneId == "topPanel")
+    return "Full-width horizontal strip above the main library area.";
+  if (zoneId == "leftSidebar")
+    return "Outer left column, great for the library tree and playlists.";
+  if (zoneId == "leftMainPanel")
+    return "Extra column between the left sidebar and the main view.";
+  if (zoneId == "mainPanel")
+    return "Center workspace showing your active tab view and filters.";
+  if (zoneId == "rightMainPanel")
+    return "Extra column between the main view and the right sidebar.";
+  if (zoneId == "rightSidebar")
+    return "Outer right column, great for queue, track info, and lyrics.";
+  if (zoneId == "bottomPanel")
+    return "Bottom bar holding playback controls and the status line.";
+  if (zoneId == "floatingWindow")
+    return "Separate detached window that opens whenever it has a widget.";
+  return "";
+}
+
+QString elementDescription(const QString &elementId) {
+  if (elementId == "player_controls")
+    return "Play/pause, seek bar, and volume deck";
+  if (elementId == "tabs_bar")
+    return "Open workspace tabs above the main view";
+  if (elementId == "search_box")
+    return "Toolbar search field for quick filtering";
+  if (elementId == "command_toolbar")
+    return "Toolbar buttons for folders, layout, and settings";
+  if (elementId == "wavebar")
+    return "Waveform display for the playing track";
+  if (elementId == "spectrum_visualizer")
+    return "Frequency bars responding to audio output";
+  if (elementId == "now_playing_bar")
+    return "Compact strip with artwork, title, and transport";
+  if (elementId == "navigator")
+    return "Sections, folders, and playlists sidebar";
+  if (elementId == "album_cover")
+    return "Large artwork for the current track";
+  if (elementId == "track_info")
+    return "Tags, rating, favorite, and audio details";
+  if (elementId == "playing_tracks")
+    return "Upcoming tracks in the playback queue";
+  if (elementId == "thumbnail_browser")
+    return "Quick artist, album, or genre thumbnail list";
+  if (elementId == "library_explorer")
+    return "Searchable tree of your library";
+  if (elementId == "artist_bio")
+    return "Summary card for the current artist";
+  if (elementId == "artist_picture")
+    return "Portrait frame for the current artist";
+  if (elementId == "lyrics")
+    return "Synced or plain lyrics for the playing track";
+  if (elementId == "sidebar_player")
+    return "Compact vertical playback controls";
+  if (elementId == "status_bar")
+    return "Counts and status messages at the bottom";
+  if (elementId == "jump_bar")
+    return "A-Z letter jump buttons in the sub-toolbar";
+  if (elementId == "column_browser")
+    return "Genre, artist, and album filter columns";
+  if (elementId == "main_files_view")
+    return "Active tab view (table, grid, or now playing)";
+  return "";
+}
+
+} // namespace
+
 void LayoutModel::initializeDefaultZones() {
   m_zones.clear();
 
   LayoutZone header;
   header.zoneId = "headerBar";
-  header.name = "Header Bar";
+  header.name = "Top Header Bar";
   header.mode = "visible";
   header.dimension = 44.0;
   header.elements.append(m_allElements["tabs_bar"]);
@@ -65,9 +142,9 @@ void LayoutModel::initializeDefaultZones() {
 
   LayoutZone top;
   top.zoneId = "topPanel";
-  top.name = "Top Panel";
+  top.name = "Top Strip";
   top.mode = "hidden";
-  top.dimension = 64.0;
+  top.dimension = 72.0;
   m_zones["topPanel"] = top;
 
   LayoutZone leftSide;
@@ -80,7 +157,7 @@ void LayoutModel::initializeDefaultZones() {
 
   LayoutZone leftMain;
   leftMain.zoneId = "leftMainPanel";
-  leftMain.name = "Left Main Panel";
+  leftMain.name = "Inner Left Panel";
   leftMain.mode = "hidden";
   leftMain.dimension = 210.0;
   leftMain.elements.append(m_allElements["thumbnail_browser"]);
@@ -88,7 +165,7 @@ void LayoutModel::initializeDefaultZones() {
 
   LayoutZone main;
   main.zoneId = "mainPanel";
-  main.name = "Main Panel";
+  main.name = "Main View";
   main.mode = "visible";
   main.dimension = 0.0; // Dynamic fill
   main.elements.append(m_allElements["main_files_view"]);
@@ -98,7 +175,7 @@ void LayoutModel::initializeDefaultZones() {
 
   LayoutZone rightMain;
   rightMain.zoneId = "rightMainPanel";
-  rightMain.name = "Right Main Panel";
+  rightMain.name = "Inner Right Panel";
   rightMain.mode = "hidden";
   rightMain.dimension = 240.0;
   rightMain.elements.append(m_allElements["lyrics"]);
@@ -125,7 +202,7 @@ void LayoutModel::initializeDefaultZones() {
 
   LayoutZone bottom;
   bottom.zoneId = "bottomPanel";
-  bottom.name = "Bottom Panel";
+  bottom.name = "Bottom Bar";
   bottom.mode = "visible";
   bottom.dimension = 94.0;
   bottom.elements.append(m_allElements["player_controls"]);
@@ -277,6 +354,7 @@ void LayoutModel::setColumnBrowserVisible(bool visible) {
     removeElement("column_browser");
     m_activeOverrides["columnBrowser"] = "hidden";
   }
+  autoPersistIfEnabled();
   emit layoutChanged();
 }
 
@@ -298,6 +376,7 @@ void LayoutModel::setJumpBarVisible(bool visible) {
     removeElement("jump_bar");
     m_activeOverrides["jumpBar"] = "hidden";
   }
+  autoPersistIfEnabled();
   emit layoutChanged();
 }
 
@@ -327,10 +406,15 @@ void LayoutModel::setBottomPanelHeight(double height) {
 
 QVariantList LayoutModel::getZones() const {
   QVariantList list;
-  for (const auto &z : m_zones) {
+  for (const auto &zoneId : kOrderedZoneIds) {
+    auto it = m_zones.constFind(zoneId);
+    if (it == m_zones.constEnd())
+      continue;
+    const auto &z = it.value();
     QVariantMap map;
     map["zoneId"] = z.zoneId;
     map["name"] = z.name;
+    map["description"] = zoneDescription(z.zoneId);
     map["mode"] = z.mode;
     map["dimension"] = z.dimension;
     map["elementCount"] = z.elements.size();
@@ -350,6 +434,7 @@ QVariantList LayoutModel::getElementsForZone(const QString &zoneId) const {
     QVariantMap map;
     map["elementId"] = el.elementId;
     map["name"] = el.name;
+    map["description"] = elementDescription(el.elementId);
     map["isStacked"] = el.isStacked;
     map["stackMode"] = el.stackMode;
     map["activeStackIndex"] = el.activeStackIndex;
@@ -366,14 +451,17 @@ QVariantList LayoutModel::getAllAvailableElements() const {
     QVariantMap map;
     map["elementId"] = el.elementId;
     map["name"] = el.name;
+    map["description"] = elementDescription(el.elementId);
     map["defaultZoneId"] = el.defaultZoneId;
 
     // Determine current assigned zone
     QString currentZone = "";
+    QString currentZoneName = "";
     for (const auto &z : m_zones) {
       for (const auto &zel : z.elements) {
         if (zel.elementId == el.elementId) {
           currentZone = z.zoneId;
+          currentZoneName = z.name;
           break;
         }
       }
@@ -381,6 +469,7 @@ QVariantList LayoutModel::getAllAvailableElements() const {
         break;
     }
     map["currentZoneId"] = currentZone;
+    map["currentZoneName"] = currentZoneName;
     list.append(map);
   }
   return list;
@@ -398,13 +487,28 @@ bool LayoutModel::hasElement(const QString &zoneId,
   return false;
 }
 
+void LayoutModel::setAutoSave(bool enabled) { m_autoSave = enabled; }
+
+void LayoutModel::autoPersistIfEnabled() {
+  if (m_autoSave) {
+    saveLayoutProfile("default");
+  }
+}
+
 void LayoutModel::assignElement(const QString &elementId, const QString &zoneId,
                                 int index, bool stacked) {
-  removeElement(elementId); // First remove from any existing zone
-
   auto *z = findZone(zoneId);
   if (!z)
     return;
+
+  for (auto &existingZone : m_zones) {
+    for (int i = 0; i < existingZone.elements.size(); ++i) {
+      if (existingZone.elements[i].elementId == elementId) {
+        existingZone.elements.removeAt(i);
+        break;
+      }
+    }
+  }
 
   LayoutElement el;
   if (m_allElements.contains(elementId)) {
@@ -421,6 +525,7 @@ void LayoutModel::assignElement(const QString &elementId, const QString &zoneId,
     z->elements.append(el);
   }
 
+  autoPersistIfEnabled();
   emit layoutChanged();
 }
 
@@ -429,6 +534,7 @@ void LayoutModel::removeElement(const QString &elementId) {
     for (int i = 0; i < z.elements.size(); ++i) {
       if (z.elements[i].elementId == elementId) {
         z.elements.removeAt(i);
+        autoPersistIfEnabled();
         emit layoutChanged();
         return;
       }
@@ -466,6 +572,7 @@ void LayoutModel::moveElement(const QString &elementId,
     targetZ->elements.append(el);
   }
 
+  autoPersistIfEnabled();
   emit layoutChanged();
 }
 
@@ -478,6 +585,7 @@ void LayoutModel::setElementStacked(const QString &elementId, bool stacked,
   if (!stackMode.isEmpty()) {
     el->stackMode = stackMode;
   }
+  autoPersistIfEnabled();
   emit layoutChanged();
 }
 
@@ -486,6 +594,7 @@ void LayoutModel::setZoneMode(const QString &zoneId, const QString &mode) {
   if (!z || z->mode == mode)
     return;
   z->mode = mode;
+  autoPersistIfEnabled();
   emit layoutChanged();
 }
 
@@ -499,6 +608,7 @@ void LayoutModel::setZoneDimension(const QString &zoneId, double dimension) {
   if (!z || qAbs(z->dimension - dimension) < 0.5)
     return;
   z->dimension = dimension;
+  autoPersistIfEnabled();
   emit layoutChanged();
 }
 
@@ -514,6 +624,7 @@ void LayoutModel::setElementActiveStackIndex(const QString &elementId,
   if (!el || el->activeStackIndex == stackIndex)
     return;
   el->activeStackIndex = stackIndex;
+  autoPersistIfEnabled();
   emit layoutChanged();
 }
 
@@ -541,14 +652,20 @@ void LayoutModel::clearLayoutOverrides() {
 }
 
 void LayoutModel::resetToDefaultLayout() {
+  m_currentPreset = "studio";
   initializeDefaultZones();
   m_activeOverrides.clear();
+  autoPersistIfEnabled();
   emit layoutChanged();
 }
 
 void LayoutModel::saveLayoutProfile(const QString &profileName) {
   QSettings s("PicAudio", "PicAudio");
   QString prefix = QString("layout_%1/").arg(profileName);
+
+  s.setValue(prefix + "current_preset",
+             m_currentPreset.isEmpty() ? QStringLiteral("studio")
+                                       : m_currentPreset);
 
   for (const auto &z : m_zones) {
     s.setValue(prefix + z.zoneId + "_mode", z.mode);
@@ -579,6 +696,12 @@ bool LayoutModel::loadLayoutProfile(const QString &profileName) {
   }
 
   initializeDefaultZones();
+
+  m_currentPreset =
+      s.value(prefix + "current_preset", QStringLiteral("studio")).toString();
+  if (m_currentPreset.isEmpty()) {
+    m_currentPreset = QStringLiteral("studio");
+  }
 
   for (auto &z : m_zones) {
     if (s.contains(prefix + z.zoneId + "_mode")) {
@@ -651,8 +774,8 @@ QVariantList LayoutModel::getAvailablePresets() const {
   p4["id"] = "stage";
   p4["name"] = "Stage";
   p4["description"] =
-      "Immersive playback mode centered on high-resolution artwork, "
-      "synchronized lyrics, and real-time spectrum analysis.";
+      "Playback-focused layout centered on large artwork, "
+      "lyrics, and spectrum visualizer.";
   p4["icon"] = "now_playing";
   p4["recommendedViewId"] = "now_playing_default";
   list.append(p4);
@@ -677,6 +800,7 @@ void LayoutModel::applyPreset(const QString &presetId) {
   m_currentPreset = id;
   m_activeOverrides.clear();
 
+  QString recommendedViewId = "tracks_default";
   if (id == "showcase") {
     m_zones["leftSidebar"].mode = "permanent";
     m_zones["leftSidebar"].dimension = 200.0;
@@ -710,7 +834,7 @@ void LayoutModel::applyPreset(const QString &presetId) {
     m_zones["bottomPanel"].mode = "visible";
     m_zones["bottomPanel"].dimension = 72.0;
 
-    emit presetApplied("showcase", "covers_default");
+    recommendedViewId = "covers_default";
   } else if (id == "catalog") {
     m_zones["leftSidebar"].mode = "permanent";
     m_zones["leftSidebar"].dimension = 220.0;
@@ -742,7 +866,7 @@ void LayoutModel::applyPreset(const QString &presetId) {
     m_zones["bottomPanel"].mode = "visible";
     m_zones["bottomPanel"].dimension = 72.0;
 
-    emit presetApplied("catalog", "album_and_tracks_default");
+    recommendedViewId = "album_and_tracks_default";
   } else if (id == "stage") {
     m_zones["leftSidebar"].mode = "auto_open";
     m_zones["leftSidebar"].dimension = 220.0;
@@ -775,7 +899,7 @@ void LayoutModel::applyPreset(const QString &presetId) {
     m_zones["bottomPanel"].mode = "visible";
     m_zones["bottomPanel"].dimension = 72.0;
 
-    emit presetApplied("stage", "now_playing_default");
+    recommendedViewId = "now_playing_default";
   } else if (id == "compact") {
     m_zones["leftSidebar"].mode = "permanent";
     m_zones["leftSidebar"].dimension = 180.0;
@@ -797,14 +921,16 @@ void LayoutModel::applyPreset(const QString &presetId) {
     m_zones["bottomPanel"].mode = "visible";
     m_zones["bottomPanel"].dimension = 64.0;
 
-    emit presetApplied("compact", "tracks_default");
+    recommendedViewId = "tracks_default";
   } else {
     m_currentPreset = "studio";
     initializeDefaultZones();
     m_activeOverrides["columnBrowser"] = "visible";
     m_activeOverrides["jumpBar"] = "visible";
-    emit presetApplied("studio", "tracks_default");
+    recommendedViewId = "tracks_default";
   }
 
+  autoPersistIfEnabled();
   emit layoutChanged();
+  emit presetApplied(m_currentPreset, recommendedViewId);
 }

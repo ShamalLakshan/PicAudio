@@ -504,7 +504,7 @@ RowLayout {
                 }
             }
             MenuBarItem {
-                text: "Arrange Panels & Docking Zones..."
+                text: "Workspace Layout..."
                 onTriggered: root.requestArrangePanels()
             }
             MenuBarItem {

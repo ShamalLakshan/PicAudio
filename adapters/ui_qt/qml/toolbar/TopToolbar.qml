@@ -332,7 +332,7 @@ Rectangle {
                     onClicked: root.requestArrangePanels()
                 }
                 ToolTip.visible: arrangePanelsMouse.containsMouse
-                ToolTip.text: qsTr("Panels Configuration (\"Arrange Panels\")")
+                ToolTip.text: qsTr("Workspace Layout")
             }
 
             // Customize View Button
