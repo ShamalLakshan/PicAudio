@@ -11,6 +11,9 @@
 #include "providers/AlbumArtImageProvider.hpp"
 #include "providers/ArtistImageManager.hpp"
 #include "providers/CoverArtArchiveService.hpp"
+#include "providers/PluginCanvasItem.hpp"
+#include <QQmlEngine>
+#include <mutex>
 #include <QBuffer>
 #include <QClipboard>
 #include <QDateTime>
@@ -45,8 +48,14 @@
 
 QtBridge::QtBridge(core::PlayerService &player, core::LibraryService &library,
                    adapters::ThemeLoader *themeLoader, QObject *parent)
-    : QObject(parent), m_player(player), m_library(library),
-      m_themeLoader(themeLoader) {
+  : QObject(parent), m_player(player), m_library(library),
+    m_themeLoader(themeLoader) {
+
+  static std::once_flag s_canvasTypeRegistered;
+  std::call_once(s_canvasTypeRegistered, []() {
+    qmlRegisterType<PluginCanvasItem>("PicAudioCanvas", 1, 0,
+                                      "PluginCanvasItem");
+  });
 
   // Initialize hotkeys registry
   initDefaultHotkeys();

@@ -542,7 +542,8 @@ enum PicAudioPanelNodeTypeValue {
   PICAUDIO_PANEL_NODE_SPACER = 6u,    /**< Flexible layout spacer. */
   PICAUDIO_PANEL_NODE_ROW = 7u,       /**< Horizontal child container. */
   PICAUDIO_PANEL_NODE_COLUMN = 8u,    /**< Vertical child container. */
-  PICAUDIO_PANEL_NODE_LIST_ITEM = 9u  /**< Clickable row with label and value. */
+  PICAUDIO_PANEL_NODE_LIST_ITEM = 9u, /**< Clickable row with label and value. */
+  PICAUDIO_PANEL_NODE_CANVAS = 10u    /**< CPU-rendered RGBA8888 frame surface. */
 };
 
 /** @brief Style and behavior flags for PicAudioPanelNode. */
@@ -630,6 +631,19 @@ typedef struct PicAudioPanelVtable {
   /** @brief Handle click, tab switch, visibility, or timer events. */
   void (*on_panel_event)(PicAudioPluginHandle plugin,
                          const PicAudioPanelEvent *event);
+  /**
+   * @brief Optional CPU-rendered RGBA8888 frame callback for CANVAS nodes.
+   *
+   * Drawn into a host-owned buffer of height * stride_bytes (4 bytes/pixel).
+   * Host checks struct_size before calling, so plugins omitting this field
+   * remain compatible. No GPU/shader context is provided at this stage.
+   *
+   * @return Non-zero if frame pixels were written.
+   */
+  int (*render_panel_frame)(PicAudioPluginHandle plugin, const char *panel_id,
+                            const char *control_id, uint8_t *out_rgba,
+                            uint32_t width, uint32_t height,
+                            uint32_t stride_bytes);
 } PicAudioPanelVtable;
 
 /** @brief Root descriptor returned by picaudio_plugin_entry(). */

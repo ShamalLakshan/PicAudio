@@ -993,6 +993,42 @@ void PluginManager::dispatchPluginPanelEvent(const QString &pluginId,
   record->panelVtable->on_panel_event(record->handle, &evt);
 }
 
+QImage PluginManager::renderPluginPanelFrame(const QString &pluginId,
+                                             const QString &panelId,
+                                             const QString &controlId,
+                                             int width, int height) const {
+  auto record = findPluginRecord(pluginId);
+  if (!record || !record->info.loaded || !record->info.enabled ||
+      !record->panelVtable || !record->handle) {
+    return {};
+  }
+
+  constexpr size_t kMinSize = offsetof(PicAudioPanelVtable, render_panel_frame) +
+                              sizeof(PicAudioPanelVtable::render_panel_frame);
+  if (record->panelVtable->struct_size < kMinSize ||
+      !record->panelVtable->render_panel_frame) {
+    return {};
+  }
+
+  const int clampedW = std::clamp(width, 1, 1024);
+  const int clampedH = std::clamp(height, 1, 1024);
+  QImage frame(clampedW, clampedH, QImage::Format_RGBA8888);
+  if (frame.isNull()) {
+    return {};
+  }
+  frame.fill(Qt::transparent);
+
+  const QByteArray panelIdUtf8 = panelId.toUtf8();
+  const QByteArray controlIdUtf8 = controlId.toUtf8();
+  const int ok = record->panelVtable->render_panel_frame(
+      record->handle, panelIdUtf8.constData(),
+      controlIdUtf8.isEmpty() ? nullptr : controlIdUtf8.constData(),
+      frame.bits(), static_cast<uint32_t>(clampedW),
+      static_cast<uint32_t>(clampedH),
+      static_cast<uint32_t>(frame.bytesPerLine()));
+  return ok != 0 ? frame : QImage();
+}
+
 QVector<PluginSettingSchemaField>
 PluginManager::getPluginSettings(const QString &pluginId) const {
   auto record = findPluginRecord(pluginId);

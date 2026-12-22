@@ -123,9 +123,31 @@ static void tp_on_panel_event(PicAudioPluginHandle plugin,
   }
 }
 
-static const PicAudioPanelVtable kPanelVt = {sizeof(PicAudioPanelVtable),
-                                             tp_get_panels, tp_render_panel,
-                                             tp_on_panel_event};
+static int tp_render_panel_frame(PicAudioPluginHandle plugin,
+                                 const char *panel_id, const char *control_id,
+                                 uint8_t *out_rgba, uint32_t width,
+                                 uint32_t height, uint32_t stride_bytes) {
+  (void)plugin;
+  (void)control_id;
+  if (!panel_id || strcmp(panel_id, "test_panel") != 0 || !out_rgba ||
+      width == 0 || height == 0 || stride_bytes < width * 4) {
+    return 0;
+  }
+  for (uint32_t y = 0; y < height; ++y) {
+    uint8_t *row = out_rgba + (size_t)y * stride_bytes;
+    for (uint32_t x = 0; x < width; ++x) {
+      row[x * 4 + 0] = 0x12u;
+      row[x * 4 + 1] = 0x34u;
+      row[x * 4 + 2] = 0x56u;
+      row[x * 4 + 3] = 0xFFu;
+    }
+  }
+  return 1;
+}
+
+static const PicAudioPanelVtable kPanelVt = {
+    sizeof(PicAudioPanelVtable), tp_get_panels, tp_render_panel,
+    tp_on_panel_event, tp_render_panel_frame};
 
 static PicAudioPluginHandle tp_create(const PicAudioHostApi *host) {
   TestPanelState *st = (TestPanelState *)calloc(1, sizeof(TestPanelState));

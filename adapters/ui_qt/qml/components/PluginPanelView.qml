@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import PicAudioCanvas 1.0
 import ".."
 
 Rectangle {
@@ -16,6 +17,7 @@ Rectangle {
     property bool _reportedShown: false
 
     readonly property color accentColor: Theme.accent
+    readonly property var hostBridge: typeof bridge !== "undefined" ? bridge : null
 
     // Node type constants matching picaudio_plugin.h
     readonly property int nodeText: 0
@@ -28,6 +30,7 @@ Rectangle {
     readonly property int nodeRow: 7
     readonly property int nodeColumn: 8
     readonly property int nodeListItem: 9
+    readonly property int nodeCanvas: 10
 
     // Node flag constants matching picaudio_plugin.h
     readonly property int flagFill: 1 << 0
@@ -211,7 +214,7 @@ Rectangle {
             readonly property bool isActive: (nFlags & panelRoot.flagActive) !== 0
             readonly property bool isClickable: (nFlags & panelRoot.flagClickable) !== 0
 
-            Layout.fillWidth: nType === panelRoot.nodeSpacer ? false : (isFill || nType === panelRoot.nodeText || nType === panelRoot.nodeImage || nType === panelRoot.nodeTabs || nType === panelRoot.nodeProgress || nType === panelRoot.nodeSeparator || nType === panelRoot.nodeRow || nType === panelRoot.nodeColumn || nType === panelRoot.nodeListItem)
+            Layout.fillWidth: nType === panelRoot.nodeSpacer ? false : (isFill || nType === panelRoot.nodeText || nType === panelRoot.nodeImage || nType === panelRoot.nodeTabs || nType === panelRoot.nodeProgress || nType === panelRoot.nodeSeparator || nType === panelRoot.nodeRow || nType === panelRoot.nodeColumn || nType === panelRoot.nodeListItem || nType === panelRoot.nodeCanvas)
             Layout.fillHeight: (isFill && nType !== panelRoot.nodeText) || nType === panelRoot.nodeSpacer
             Layout.minimumWidth: 0
             implicitWidth: nodeLoader.item ? nodeLoader.item.implicitWidth : 0
@@ -232,6 +235,7 @@ Rectangle {
                     if (nodeItem.nType === panelRoot.nodeRow) return rowComp;
                     if (nodeItem.nType === panelRoot.nodeColumn) return columnComp;
                     if (nodeItem.nType === panelRoot.nodeListItem) return listItemComp;
+                    if (nodeItem.nType === panelRoot.nodeCanvas) return canvasComp;
                     return null;
                 }
             }
@@ -496,6 +500,39 @@ Rectangle {
                                 item.depth = nodeItem.depth + 1;
                             }
                         }
+                    }
+                }
+            }
+
+            Component {
+                id: canvasComp
+                Rectangle {
+                    implicitHeight: Math.round(140 * Theme.uiScale)
+                    color: Theme.background
+                    border.color: Theme.panelBorder
+                    border.width: 1
+                    radius: Theme.cornerRadiusSmall
+                    clip: true
+
+                    PluginCanvasItem {
+                        anchors.fill: parent
+                        anchors.margins: 2
+                        bridge: panelRoot.hostBridge
+                        pluginId: panelRoot.pluginId
+                        panelId: panelRoot.panelId
+                        controlId: nodeItem.nodeData.id || ""
+                        intervalMs: (nodeItem.nodeData.intValue && nodeItem.nodeData.intValue > 0) ? nodeItem.nodeData.intValue : 33
+                        active: panelRoot.visible && panelRoot.panelAvailable && !nodeItem.isDisabled
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        enabled: nodeItem.isClickable && !nodeItem.isDisabled
+                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                        hoverEnabled: true
+                        onClicked: panelRoot.sendEvent(panelRoot.evtClick, nodeItem.nodeData.id, 0, nodeItem.nodeData.value)
+                        ToolTip.visible: containsMouse && (nodeItem.nodeData.tooltip || "").length > 0
+                        ToolTip.text: nodeItem.nodeData.tooltip || ""
                     }
                 }
             }

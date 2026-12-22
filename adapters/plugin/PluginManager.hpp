@@ -4,6 +4,7 @@
 #include <picaudio/plugin/picaudio_plugin.h>
 
 #include <QLibrary>
+#include <QImage>
 #include <QMap>
 #include <QObject>
 #include <QString>
@@ -256,6 +257,10 @@ public:
                                 PicAudioPanelEventType type,
                                 const QString &controlId = {}, int intValue = 0,
                                 const QString &strValue = {});
+  [[nodiscard]] QImage renderPluginPanelFrame(const QString &pluginId,
+                                              const QString &panelId,
+                                              const QString &controlId,
+                                              int width, int height) const;
 
 signals:
   void pluginsChanged();

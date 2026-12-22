@@ -185,6 +185,8 @@ qt_add_library(ui_adapter STATIC
     plugin/PluginInstaller.cpp
     plugin/PluginManager.hpp
     plugin/PluginManager.cpp
+    ui_qt/providers/PluginCanvasItem.hpp
+    ui_qt/providers/PluginCanvasItem.cpp
     ${CMAKE_SOURCE_DIR}/themes/themes.qrc
     ${CMAKE_SOURCE_DIR}/deploy/icons.qrc
     ${CMAKE_SOURCE_DIR}/i18n/i18n.qrc

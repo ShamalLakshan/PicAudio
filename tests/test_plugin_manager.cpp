@@ -650,6 +650,18 @@ TEST_F(PluginManagerTest, LoadsPureCPanelPluginAndValidatesLocalPaths) {
   ASSERT_EQ(nodes.size(), 6);
   EXPECT_EQ(nodes[5].label, "Booklet Tab");
 
+  // Verify optional CPU RGBA8888 canvas frame rendering (v2.2.0)
+  const QImage canvasFrame = manager.renderPluginPanelFrame(
+      "com.test.panel", "test_panel", "viz_canvas", 16, 8);
+  ASSERT_FALSE(canvasFrame.isNull());
+  EXPECT_EQ(canvasFrame.width(), 16);
+  EXPECT_EQ(canvasFrame.height(), 8);
+  const QColor px = canvasFrame.pixelColor(0, 0);
+  EXPECT_EQ(px.red(), 0x12);
+  EXPECT_EQ(px.green(), 0x34);
+  EXPECT_EQ(px.blue(), 0x56);
+  EXPECT_EQ(px.alpha(), 0xFF);
+
   // Verify open_local_path allowlist allows .pdf and blocks .sh / missing files
   manager.dispatchPluginPanelEvent("com.test.panel", "test_panel",
                                    PICAUDIO_PANEL_EVENT_CLICK, "open_file", 0,
