@@ -24,10 +24,13 @@
 #include "models/ViewRegistryModel.hpp"
 #include "theming/ThemeLoader.hpp"
 
+class AlbumArtImageProvider;
+
 namespace adapters {
 class PluginManager;
 class WaveformExtractor;
 class ArtistImageManager;
+class CoverArtArchiveService;
 } // namespace adapters
 
 /**
@@ -262,6 +265,11 @@ class QtBridge : public QObject {
                  setFilesystemWatcher NOTIFY librarySettingsChanged)
   Q_PROPERTY(bool syncRatingsToTags READ syncRatingsToTags WRITE
                  setSyncRatingsToTags NOTIFY syncRatingsToTagsChanged)
+  Q_PROPERTY(bool coverArtArchiveEnabled READ coverArtArchiveEnabled WRITE
+                 setCoverArtArchiveEnabled NOTIFY coverArtArchiveEnabledChanged)
+  Q_PROPERTY(QString lastTagEditorError READ lastTagEditorError NOTIFY
+                 lastTagEditorErrorChanged)
+  Q_PROPERTY(int artRevision READ artRevision NOTIFY artRevisionChanged)
   Q_PROPERTY(int currentTrackRating READ currentTrackRating NOTIFY
                  currentTrackRatingChanged)
   Q_PROPERTY(bool currentTrackFavorite READ currentTrackFavorite NOTIFY
@@ -854,14 +862,32 @@ public:
   Q_INVOKABLE void setCurrentTrackRating(int rating);
   Q_INVOKABLE void toggleCurrentTrackFavorite();
 
-  // Multi-Track Tag & Art Editor (Phase 4 / Issue #52)
+  // Multi-Track Tag & Art Editor
   [[nodiscard]] Q_INVOKABLE QVariantMap
   getSharedTrackTags(const QStringList &trackIds) const;
   Q_INVOKABLE bool extractCoverArtToFile(const QString &trackId,
                                          const QString &targetFilePath);
   Q_INVOKABLE bool replaceCoverArtFromFile(const QStringList &trackIds,
                                            const QString &imageFilePath);
+  Q_INVOKABLE bool pasteCoverArtFromClipboard(const QStringList &trackIds);
+  [[nodiscard]] Q_INVOKABLE bool clipboardHasImage() const;
   Q_INVOKABLE bool removeCoverArtFromTracks(const QStringList &trackIds);
+  [[nodiscard]] bool coverArtArchiveEnabled() const {
+    return m_coverArtArchiveEnabled;
+  }
+  Q_INVOKABLE void setCoverArtArchiveEnabled(bool enabled);
+  [[nodiscard]] QString lastTagEditorError() const {
+    return m_lastTagEditorError;
+  }
+  [[nodiscard]] int artRevision() const { return m_artRevision; }
+  Q_INVOKABLE void searchCoverArtArchive(const QString &artist,
+                                         const QString &album,
+                                         const QString &title = QString());
+  Q_INVOKABLE void downloadCoverArtArchive(const QString &mbid);
+  Q_INVOKABLE void cancelCoverArtArchiveSearch();
+  Q_INVOKABLE bool applyCoverArtArchiveToTracks(const QStringList &trackIds,
+                                                const QString &mbid);
+  void setAlbumArtProvider(AlbumArtImageProvider *provider);
 
   // Static Playlists & Reordering (Phase 4 / Issue #46)
   Q_INVOKABLE bool moveTrackInPlaylist(const QString &playlistName,
@@ -1319,6 +1345,17 @@ signals:
   void ratingsChanged();
   void currentTrackRatingChanged();
   void syncRatingsToTagsChanged();
+  void coverArtArchiveEnabledChanged();
+  void lastTagEditorErrorChanged();
+  void artRevisionChanged();
+  void coverArtSearchStarted();
+  void coverArtSearchStatus(const QString &statusMessage);
+  void coverArtSearchResultsReady(const QVariantList &results);
+  void coverArtThumbnailReady(const QString &mbid, const QString &dataUrl);
+  void coverArtSearchFailed(const QString &errorMessage);
+  void coverArtArchiveReady(const QString &mbid, const QString &previewDataUrl);
+  void coverArtArchiveDownloadFailed(const QString &mbid,
+                                     const QString &errorMessage);
   void listeningHistoryChanged();
   void tableColumnsChanged();
   void viewLayoutChanged();
@@ -1584,7 +1621,20 @@ private:
   void applyLanguage(const QString &lang);
 
   // Phase 4 State
+  bool applyCoverArtBytes(const QStringList &trackIds, const QByteArray &data,
+                          const QString &mimeType);
+  void setLastTagEditorError(const QString &error);
+  void refreshNowPlayingIfAffected(const std::vector<core::Track> &updated);
+
   bool m_syncRatingsToTags{false};
+  bool m_coverArtArchiveEnabled{true};
+  QString m_lastTagEditorError;
+  int m_artRevision{0};
+  AlbumArtImageProvider *m_albumArtProvider{nullptr};
+  std::unique_ptr<adapters::CoverArtArchiveService> m_coverArtArchiveService;
+  QString m_pendingArchiveMbid;
+  QByteArray m_pendingArchiveBytes;
+  QString m_pendingArchiveMime;
   int m_currentTrackRating{0};
   bool m_currentTrackFavorite{false};
   bool m_hasScrobbledCurrentTrack{false};

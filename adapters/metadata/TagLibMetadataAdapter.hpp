@@ -49,14 +49,24 @@ public:
   /** @brief Returns the configured format filter groups (empty means all). */
   [[nodiscard]] std::vector<std::string> allowedFilterGroups() const;
 
-  // Tag Writing & Atomic Updates (Phase 4)
+  // Tag Writing & Atomic Updates
   bool writeTags(const std::string &filePath,
-                 const std::unordered_map<std::string, std::string> &tags);
-  bool writeRating(const std::string &filePath, int rating);
+                 const std::unordered_map<std::string, std::string> &tags,
+                 std::string *outError = nullptr);
+  bool writeRating(const std::string &filePath, int rating,
+                   std::string *outError = nullptr);
   bool writeCoverArt(const std::string &filePath,
                      const std::vector<uint8_t> &imageData,
-                     const std::string &mimeType);
-  bool removeCoverArt(const std::string &filePath);
+                     const std::string &mimeType,
+                     std::string *outError = nullptr);
+  bool removeCoverArt(const std::string &filePath,
+                      std::string *outError = nullptr);
+
+  /** @brief Strips trailing "#cue:<n>" virtual track suffix if present. */
+  static std::string stripCueSuffix(const std::string &filePath);
+
+  /** @brief Invalidates cached folder artwork for the file's directory. */
+  void invalidateFolderCacheForFile(const std::string &filePath);
 
   /**
    * @brief Computes 64-bit FNV-1a hash over raw binary buffer.

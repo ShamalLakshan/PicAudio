@@ -3441,6 +3441,35 @@ Dialog {
                         }
                     }
 
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 16
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+                            Text {
+                                text: "Cover Art Archive Lookup (MusicBrainz)"
+                                font.pixelSize: Theme.fontSizeSmall
+                                font.bold: true
+                                color: Theme.textPrimary
+                            }
+                            Text {
+                                text: "Allow searching Cover Art Archive and MusicBrainz on demand from the Tag Editor dialog."
+                                font.pixelSize: Theme.fontSizeSmall - 1
+                                color: Theme.textMuted
+                                wrapMode: Text.WordWrap
+                                Layout.fillWidth: true
+                            }
+                        }
+
+                        StyledCheckBox {
+                            text: "Enabled"
+                            checked: bridge.coverArtArchiveEnabled
+                            onToggled: bridge.setCoverArtArchiveEnabled(checked)
+                        }
+                    }
+
                     Rectangle { Layout.fillWidth: true; height: 1; color: Theme.panelBorder }
 
                     // Album Grouping & Featuring Artists

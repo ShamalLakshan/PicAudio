@@ -15,6 +15,15 @@ namespace fs = std::filesystem;
 
 namespace adapters {
 
+static fs::path pathFromUtf8(const std::string &utf8) {
+#if defined(_WIN32)
+  return fs::path(std::u8string_view(
+      reinterpret_cast<const char8_t *>(utf8.data()), utf8.size()));
+#else
+  return fs::path(utf8);
+#endif
+}
+
 static std::string trimString(const std::string &str) {
   size_t start = str.find_first_not_of(" \t\r\n\"");
   if (start == std::string::npos)
@@ -114,7 +123,7 @@ uint64_t CueSheetParser::parseIndexTimestampMs(const std::string &timestamp) {
 std::string
 CueSheetParser::resolveAudioFile(const std::string &cueFilePath,
                                  const std::string &referencedFilename) {
-  fs::path cuePath(cueFilePath);
+  fs::path cuePath = pathFromUtf8(cueFilePath);
   fs::path dir = cuePath.parent_path();
   std::string cleanRef = trimString(referencedFilename);
 
@@ -231,7 +240,7 @@ CueSheetParser::resolveAudioFile(const std::string &cueFilePath,
 std::vector<core::Track>
 CueSheetParser::parseFile(const std::string &cueFilePath,
                           uint64_t audioFileDurationMs) {
-  fs::path p = fs::path(cueFilePath);
+  fs::path p = pathFromUtf8(cueFilePath);
   if (!fs::exists(p)) {
     return {};
   }
@@ -300,20 +309,17 @@ CueSheetParser::parseFile(const std::string &cueFilePath,
     }
   }
 
-  // Fallback artwork discovery from directory images if embedded tag art is
-  // missing
+  // Fallback artwork discovery using content hash so AlbumArtImageProvider
+  // resolves the image consistently with TagLibMetadataAdapter.
   if (artHash.empty()) {
-    fs::path dir = p.parent_path();
-    static const std::vector<std::string> artNames = {
-        "Cover.jpg",  "cover.jpg", "Folder.jpg",   "folder.jpg",
-        "front.jpg",  "front.png", "Cover.png",    "cover.png",
-        "inside.png", "CD.png",    "front 1-2.png"};
-    for (const auto &name : artNames) {
-      fs::path cand = dir / name;
-      if (fs::exists(cand) && fs::is_regular_file(cand)) {
-        artHash = "art_" + simpleHash(cand.string());
-        break;
+    try {
+      TagLibMetadataAdapter extractor;
+      auto artOpt = extractor.extractArtwork(
+          !baseAudioPath.empty() ? baseAudioPath : cueFilePath);
+      if (artOpt.has_value() && !artOpt->artHash.empty()) {
+        artHash = artOpt->artHash;
       }
+    } catch (...) {
     }
   }
 
@@ -596,6 +602,319 @@ CueSheetParser::parseString(const std::string &cueContent,
   }
 
   return tracks;
+}
+
+std::string
+CueSheetParser::findCompanionCueFile(const std::string &audioFilePath) {
+  std::string clean = audioFilePath;
+  auto cuePos = clean.find("#cue:");
+  if (cuePos != std::string::npos) {
+    clean = clean.substr(0, cuePos);
+  }
+  const fs::path audioPath = pathFromUtf8(clean);
+  if (audioPath.empty()) {
+    return "";
+  }
+  if (audioPath.has_extension()) {
+    std::string ext = audioPath.extension().string();
+    std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
+    if (ext == ".cue") {
+      return fs::exists(audioPath) ? audioPath.string() : "";
+    }
+  }
+
+  const fs::path dir = audioPath.parent_path();
+  std::error_code ec;
+  if (!fs::exists(dir, ec) || !fs::is_directory(dir, ec)) {
+    return "";
+  }
+
+  const std::string targetNorm =
+      audioPath.lexically_normal().generic_string();
+  std::string targetLower = targetNorm;
+  std::transform(targetLower.begin(), targetLower.end(), targetLower.begin(),
+                 ::tolower);
+
+  std::string fallbackCue;
+  for (const auto &entry : fs::directory_iterator(
+           dir, fs::directory_options::skip_permission_denied, ec)) {
+    if (!entry.is_regular_file(ec)) {
+      continue;
+    }
+    std::string ext = entry.path().extension().string();
+    std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
+    if (ext != ".cue") {
+      continue;
+    }
+    const std::string cueStr = entry.path().string();
+    std::string resolved = resolveAudioFile(cueStr);
+    if (!resolved.empty()) {
+      std::string resLower =
+          pathFromUtf8(resolved).lexically_normal().generic_string();
+      std::transform(resLower.begin(), resLower.end(), resLower.begin(),
+                     ::tolower);
+      if (resLower == targetLower) {
+        return cueStr;
+      }
+    }
+    if (fallbackCue.empty() &&
+        entry.path().stem().string() == audioPath.stem().string()) {
+      fallbackCue = cueStr;
+    }
+  }
+  return fallbackCue;
+}
+
+static std::string escapeCueQuoted(const std::string &val) {
+  std::string out;
+  out.reserve(val.size());
+  for (char c : val) {
+    if (c == '"') {
+      out.push_back('\'');
+    } else if (c == '\r' || c == '\n') {
+      out.push_back(' ');
+    } else {
+      out.push_back(c);
+    }
+  }
+  return out;
+}
+
+bool CueSheetParser::updateCueTrackTags(
+    const std::string &cueFilePath, uint32_t trackNumber,
+    const std::unordered_map<std::string, std::string> &tags,
+    const std::string &backupDir, std::string *outError) {
+  if (tags.empty()) {
+    return true;
+  }
+
+  const fs::path srcPath = pathFromUtf8(cueFilePath);
+  std::error_code ec;
+  if (!fs::exists(srcPath, ec) || !fs::is_regular_file(srcPath, ec)) {
+    if (outError)
+      *outError = "Companion CUE file not found.";
+    return false;
+  }
+
+  std::string raw;
+  {
+    std::ifstream in{srcPath, std::ios::binary};
+    if (!in.is_open()) {
+      if (outError)
+        *outError = "Failed to open CUE file for reading.";
+      return false;
+    }
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    raw = ss.str();
+  }
+
+  // Save one pristine backup copy in app data before first modification
+  if (!backupDir.empty()) {
+    const fs::path bdir = pathFromUtf8(backupDir);
+    fs::create_directories(bdir, ec);
+    if (!ec) {
+      const std::string fname =
+          simpleHash(srcPath.lexically_normal().string()) + "_" +
+          srcPath.filename().string() + ".orig";
+      const fs::path backupPath = bdir / pathFromUtf8(fname);
+      if (!fs::exists(backupPath, ec)) {
+        fs::copy_file(srcPath, backupPath, fs::copy_options::none, ec);
+      }
+    }
+    ec.clear();
+  }
+
+  const bool hasBom =
+      raw.size() >= 3 && static_cast<unsigned char>(raw[0]) == 0xEF &&
+      static_cast<unsigned char>(raw[1]) == 0xBB &&
+      static_cast<unsigned char>(raw[2]) == 0xBF;
+  const std::string body = hasBom ? raw.substr(3) : raw;
+  const std::string eol =
+      (body.find("\r\n") != std::string::npos) ? "\r\n" : "\n";
+
+  std::vector<std::string> lines;
+  {
+    std::istringstream iss(body);
+    std::string line;
+    while (std::getline(iss, line)) {
+      if (!line.empty() && line.back() == '\r') {
+        line.pop_back();
+      }
+      lines.push_back(std::move(line));
+    }
+  }
+
+  auto lineTrimmed = [](const std::string &l) -> std::string {
+    size_t s = l.find_first_not_of(" \t");
+    return (s == std::string::npos) ? "" : l.substr(s);
+  };
+  auto lineIndent = [](const std::string &l) -> std::string {
+    size_t s = l.find_first_not_of(" \t");
+    return (s == std::string::npos) ? "" : l.substr(0, s);
+  };
+
+  auto setAlbumDirective = [&](const std::string &prefixUpper,
+                               const std::string &newLineValue,
+                               bool eraseIfEmpty) {
+    size_t insertPos = lines.size();
+    bool updated = false;
+    for (size_t i = 0; i < lines.size(); ++i) {
+      const std::string t = lineTrimmed(lines[i]);
+      if (startsWithCi(t, "FILE ") || startsWithCi(t, "TRACK ")) {
+        if (insertPos == lines.size()) {
+          insertPos = i;
+        }
+        break;
+      }
+      if (startsWithCi(t, prefixUpper)) {
+        if (eraseIfEmpty && newLineValue.empty()) {
+          lines.erase(lines.begin() + static_cast<long>(i));
+          --i;
+        } else {
+          lines[i] = lineIndent(lines[i]) + prefixUpper + newLineValue;
+        }
+        updated = true;
+        break;
+      }
+    }
+    if (!updated && (!eraseIfEmpty || !newLineValue.empty())) {
+      lines.insert(lines.begin() + static_cast<long>(insertPos),
+                   prefixUpper + newLineValue);
+    }
+  };
+
+  if (auto it = tags.find("album"); it != tags.end()) {
+    const std::string v = escapeCueQuoted(it->second);
+    setAlbumDirective("TITLE ", v.empty() ? "" : ("\"" + v + "\""), true);
+  }
+  if (auto it = tags.find("albumArtist"); it != tags.end()) {
+    const std::string v = escapeCueQuoted(it->second);
+    setAlbumDirective("PERFORMER ", v.empty() ? "" : ("\"" + v + "\""), true);
+  }
+  if (auto it = tags.find("genre"); it != tags.end()) {
+    const std::string v = escapeCueQuoted(it->second);
+    setAlbumDirective("REM GENRE ", v.empty() ? "" : ("\"" + v + "\""), true);
+  }
+  if (auto it = tags.find("year"); it != tags.end()) {
+    const std::string v =
+        (it->second.empty() || it->second == "0") ? "" : it->second;
+    setAlbumDirective("REM DATE ", v, true);
+  }
+  if (auto it = tags.find("discNumber"); it != tags.end()) {
+    const std::string v =
+        (it->second.empty() || it->second == "0") ? "" : it->second;
+    setAlbumDirective("REM DISCNUMBER ", v, true);
+  }
+
+  // Per-track TITLE / PERFORMER updates
+  if (trackNumber > 0 &&
+      (tags.find("title") != tags.end() || tags.find("artist") != tags.end())) {
+    size_t trackStart = lines.size();
+    size_t trackEnd = lines.size();
+    std::string trackIndent = "  ";
+    std::string propIndent = "    ";
+
+    for (size_t i = 0; i < lines.size(); ++i) {
+      const std::string t = lineTrimmed(lines[i]);
+      if (startsWithCi(t, "TRACK ")) {
+        if (trackStart != lines.size()) {
+          trackEnd = i;
+          break;
+        }
+        std::string rest = extractValue(t, 5);
+        size_t sp = rest.find(' ');
+        std::string numStr = (sp != std::string::npos) ? rest.substr(0, sp) : rest;
+        try {
+          if (static_cast<uint32_t>(std::stoul(numStr)) == trackNumber) {
+            trackStart = i;
+            trackIndent = lineIndent(lines[i]);
+            propIndent = trackIndent + "  ";
+          }
+        } catch (...) {
+        }
+      }
+    }
+
+    if (trackStart == lines.size()) {
+      if (outError)
+        *outError = "Track number not found in CUE sheet.";
+      return false;
+    }
+
+    auto setTrackDirective = [&](const std::string &prefixUpper,
+                                 const std::string &val) {
+      const std::string escaped = escapeCueQuoted(val);
+      bool found = false;
+      size_t indexPos = trackEnd;
+      for (size_t i = trackStart + 1; i < trackEnd; ++i) {
+        const std::string t = lineTrimmed(lines[i]);
+        if (startsWithCi(t, "INDEX ") && indexPos == trackEnd) {
+          indexPos = i;
+        }
+        if (startsWithCi(t, prefixUpper)) {
+          if (escaped.empty()) {
+            lines.erase(lines.begin() + static_cast<long>(i));
+            --trackEnd;
+            --i;
+          } else {
+            lines[i] = lineIndent(lines[i]) + prefixUpper + "\"" + escaped + "\"";
+          }
+          found = true;
+          break;
+        }
+      }
+      if (!found && !escaped.empty()) {
+        lines.insert(lines.begin() + static_cast<long>(indexPos),
+                     propIndent + prefixUpper + "\"" + escaped + "\"");
+        ++trackEnd;
+      }
+    };
+
+    if (auto it = tags.find("title"); it != tags.end()) {
+      setTrackDirective("TITLE ", it->second);
+    }
+    if (auto it = tags.find("artist"); it != tags.end()) {
+      setTrackDirective("PERFORMER ", it->second);
+    }
+  }
+
+  std::ostringstream out;
+  if (hasBom) {
+    out << "\xEF\xBB\xBF";
+  }
+  for (size_t i = 0; i < lines.size(); ++i) {
+    out << lines[i] << eol;
+  }
+  const std::string serialized = out.str();
+
+  const fs::path tmpPath = pathFromUtf8(cueFilePath + ".picaudio_tmp");
+  {
+    std::ofstream ofs{tmpPath, std::ios::binary | std::ios::trunc};
+    if (!ofs.is_open()) {
+      if (outError)
+        *outError = "Failed to write temporary CUE file.";
+      return false;
+    }
+    ofs.write(serialized.data(), static_cast<std::streamsize>(serialized.size()));
+    ofs.flush();
+    if (!ofs.good()) {
+      ofs.close();
+      fs::remove(tmpPath, ec);
+      if (outError)
+        *outError = "Failed while flushing temporary CUE file.";
+      return false;
+    }
+  }
+
+  fs::rename(tmpPath, srcPath, ec);
+  if (ec) {
+    fs::remove(tmpPath, ec);
+    if (outError)
+      *outError = "Failed to replace CUE file: " + ec.message();
+    return false;
+  }
+  return true;
 }
 
 } // namespace adapters

@@ -414,9 +414,10 @@ int main(int argc, char *argv[]) {
   // QML engine and album art provider
   QString coversDir = appDataDir + "/covers";
   QQmlApplicationEngine engine;
-  engine.addImageProvider(
-      "albumart", new AlbumArtImageProvider(metadataAdapter.get(),
-                                            dbAdapter.get(), coversDir));
+  auto *albumArtProvider = new AlbumArtImageProvider(metadataAdapter.get(),
+                                                     dbAdapter.get(), coversDir);
+  engine.addImageProvider("albumart", albumArtProvider);
+  bridge.setAlbumArtProvider(albumArtProvider);
   engine.addImageProvider("artistart", new adapters::ArtistArtImageProvider(
                                            bridge.artistImageManager()));
   engine.rootContext()->setContextProperty("Theme", themeLoader.get());

@@ -3,13 +3,14 @@
 #include "core/entities/Track.hpp"
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace adapters {
 
 /**
- * @brief Audiophile CUE sheet parser supporting TRACK, INDEX 00/01, TITLE,
- * PERFORMER, SONGWRITER, embedded CUE sheets, and accurate frame-to-millisecond
+ * @brief CUE sheet parser and updater supporting TRACK, INDEX 00/01, TITLE,
+ * PERFORMER, SONGWRITER, embedded CUE sheets, and frame-to-millisecond
  * conversion.
  */
 class CueSheetParser {
@@ -55,6 +56,30 @@ public:
   static std::string
   resolveAudioFile(const std::string &cueFilePath,
                    const std::string &referencedFilename = "");
+
+  /**
+   * @brief Finds an external .cue sheet in the same directory that references
+   * the given audio file.
+   */
+  static std::string findCompanionCueFile(const std::string &audioFilePath);
+
+  /**
+   * @brief Updates album-level and/or per-track metadata in an external .cue
+   * file atomically, preserving FILE, INDEX, and unrelated REM lines.
+   * @param cueFilePath Path to the .cue sheet file.
+   * @param trackNumber 1-based track number to edit (0 edits album-level only).
+   * @param tags Map supporting title, artist, album, albumArtist, genre, year,
+   * discNumber.
+   * @param backupDir Optional directory where an unmodified original copy is
+   * saved once before first edit.
+   * @param outError Optional error message on failure.
+   * @return True on success.
+   */
+  static bool
+  updateCueTrackTags(const std::string &cueFilePath, uint32_t trackNumber,
+                     const std::unordered_map<std::string, std::string> &tags,
+                     const std::string &backupDir = "",
+                     std::string *outError = nullptr);
 };
 
 } // namespace adapters

@@ -110,6 +110,8 @@ qt_add_library(ui_adapter STATIC
     ui_qt/models/ViewRegistryModel.cpp
     ui_qt/providers/AlbumArtImageProvider.hpp
     ui_qt/providers/AlbumArtImageProvider.cpp
+    ui_qt/providers/CoverArtArchiveService.hpp
+    ui_qt/providers/CoverArtArchiveService.cpp
     ui_qt/providers/IArtistImageService.hpp
     ui_qt/providers/DeezerArtistImageService.hpp
     ui_qt/providers/DeezerArtistImageService.cpp

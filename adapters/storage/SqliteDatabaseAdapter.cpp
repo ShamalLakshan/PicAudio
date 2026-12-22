@@ -381,7 +381,7 @@ bool SqliteDatabaseAdapter::saveTracks(const std::vector<core::Track> &tracks) {
             play_count=CASE WHEN excluded.play_count > 0 THEN excluded.play_count ELSE tracks.play_count END,
             skip_count=CASE WHEN excluded.skip_count > 0 THEN excluded.skip_count ELSE tracks.skip_count END,
             last_played=CASE WHEN excluded.last_played > 0 THEN excluded.last_played ELSE tracks.last_played END,
-            comment=CASE WHEN excluded.comment != '' THEN excluded.comment ELSE tracks.comment END;
+            comment=excluded.comment;
     )";
 
   sqlite3_stmt *stmt = nullptr;

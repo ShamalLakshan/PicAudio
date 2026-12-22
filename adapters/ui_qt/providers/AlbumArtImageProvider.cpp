@@ -47,8 +47,43 @@ QString AlbumArtImageProvider::safeDiskFileName(const QString &id) const {
   return safe;
 }
 
+static QString extensionForMimeType(const QString &mimeType) {
+  if (mimeType == QLatin1String("image/png"))
+    return QStringLiteral(".png");
+  if (mimeType == QLatin1String("image/webp"))
+    return QStringLiteral(".webp");
+  if (mimeType == QLatin1String("image/gif"))
+    return QStringLiteral(".gif");
+  if (mimeType == QLatin1String("image/bmp"))
+    return QStringLiteral(".bmp");
+  return QStringLiteral(".jpg");
+}
+
+static QString findCachedImageFile(const QString &cacheDir,
+                                   const QString &safeId) {
+  static const QStringList kExts = {
+      QStringLiteral(".jpg"), QStringLiteral(".png"), QStringLiteral(".webp"),
+      QStringLiteral(".gif"), QStringLiteral(".bmp")};
+  for (const auto &ext : kExts) {
+    const QString cand = cacheDir + "/" + safeId + ext;
+    if (QFile::exists(cand)) {
+      return cand;
+    }
+  }
+  return {};
+}
+
 void AlbumArtImageProvider::cacheArtwork(const QString &artHash,
                                          const QByteArray &data) {
+  storeArtwork(artHash, data, QStringLiteral("image/jpeg"));
+}
+
+void AlbumArtImageProvider::storeArtwork(const QString &artHash,
+                                         const QByteArray &data,
+                                         const QString &mimeType) {
+  if (artHash.isEmpty() || data.isEmpty()) {
+    return;
+  }
   QPixmap pix;
   if (pix.loadFromData(data)) {
     {
@@ -56,11 +91,38 @@ void AlbumArtImageProvider::cacheArtwork(const QString &artHash,
       m_pixmapCache[artHash.toStdString()] = pix;
     }
     if (!m_cacheDir.isEmpty()) {
-      QString outPath = m_cacheDir + "/" + safeDiskFileName(artHash) + ".jpg";
+      const QString safeId = safeDiskFileName(artHash);
+      QString outPath =
+          m_cacheDir + "/" + safeId + extensionForMimeType(mimeType);
       QFile file(outPath);
       if (file.open(QIODevice::WriteOnly)) {
         file.write(data);
         file.close();
+      }
+    }
+  }
+}
+
+void AlbumArtImageProvider::clearCache() {
+  std::lock_guard<std::mutex> lock(m_cacheMutex);
+  m_pixmapCache.clear();
+}
+
+void AlbumArtImageProvider::invalidateKeys(const QStringList &keys) {
+  std::lock_guard<std::mutex> lock(m_cacheMutex);
+  for (const auto &k : keys) {
+    if (k.isEmpty()) {
+      continue;
+    }
+    m_pixmapCache.erase(k.toStdString());
+    if (!m_cacheDir.isEmpty()) {
+      const QString safeId = safeDiskFileName(k);
+      static const QStringList kExts = {
+          QStringLiteral(".jpg"), QStringLiteral(".png"),
+          QStringLiteral(".webp"), QStringLiteral(".gif"),
+          QStringLiteral(".bmp")};
+      for (const auto &ext : kExts) {
+        QFile::remove(m_cacheDir + "/" + safeId + ext);
       }
     }
   }
@@ -75,11 +137,18 @@ QPixmap AlbumArtImageProvider::requestPixmap(const QString &id, QSize *size,
     *size = QSize(w, h);
   }
 
-  if (id.isEmpty() || id == "default") {
+  // Strip optional "?v=<rev>" cache-buster query from id
+  QString cleanId = id;
+  const int qIdx = cleanId.indexOf('?');
+  if (qIdx >= 0) {
+    cleanId = cleanId.left(qIdx);
+  }
+
+  if (cleanId.isEmpty() || cleanId == "default") {
     return generatePlaceholder("default", w, h);
   }
 
-  std::string key = id.toStdString();
+  std::string key = cleanId.toStdString();
 
   // 1. In-memory cache
   {
@@ -93,12 +162,8 @@ QPixmap AlbumArtImageProvider::requestPixmap(const QString &id, QSize *size,
 
   // 2. Disk cache
   if (!m_cacheDir.isEmpty()) {
-    QString safeId = safeDiskFileName(id);
-    QString diskPathJpg = m_cacheDir + "/" + safeId + ".jpg";
-    QString diskPathPng = m_cacheDir + "/" + safeId + ".png";
-    QString path = QFile::exists(diskPathJpg)
-                       ? diskPathJpg
-                       : (QFile::exists(diskPathPng) ? diskPathPng : "");
+    QString safeId = safeDiskFileName(cleanId);
+    QString path = findCachedImageFile(m_cacheDir, safeId);
     if (!path.isEmpty()) {
       QPixmap pix;
       if (pix.load(path)) {
@@ -111,7 +176,7 @@ QPixmap AlbumArtImageProvider::requestPixmap(const QString &id, QSize *size,
   }
 
   // 3. Direct audio file path check
-  QString directPath = id;
+  QString directPath = cleanId;
   int cueIdx = directPath.indexOf("#cue:");
   if (cueIdx >= 0) {
     directPath = directPath.left(cueIdx);
@@ -134,7 +199,8 @@ QPixmap AlbumArtImageProvider::requestPixmap(const QString &id, QSize *size,
             if (fname.isEmpty())
               return;
             QString diskPath =
-                m_cacheDir + "/" + safeDiskFileName(fname) + ".jpg";
+                m_cacheDir + "/" + safeDiskFileName(fname) +
+                extensionForMimeType(QString::fromStdString(artOpt->mimeType));
             if (!QFile::exists(diskPath)) {
               QFile file(diskPath);
               if (file.open(QIODevice::WriteOnly)) {
@@ -144,9 +210,9 @@ QPixmap AlbumArtImageProvider::requestPixmap(const QString &id, QSize *size,
               }
             }
           };
-          writeDisk(id);
+          writeDisk(cleanId);
           if (!artOpt->artHash.empty() &&
-              QString::fromStdString(artOpt->artHash) != id) {
+              QString::fromStdString(artOpt->artHash) != cleanId) {
             writeDisk(QString::fromStdString(artOpt->artHash));
           }
         }
@@ -191,7 +257,9 @@ QPixmap AlbumArtImageProvider::requestPixmap(const QString &id, QSize *size,
                 if (fname.isEmpty())
                   return;
                 QString diskPath =
-                    m_cacheDir + "/" + safeDiskFileName(fname) + ".jpg";
+                    m_cacheDir + "/" + safeDiskFileName(fname) +
+                    extensionForMimeType(
+                        QString::fromStdString(artOpt->mimeType));
                 if (!QFile::exists(diskPath)) {
                   QFile file(diskPath);
                   if (file.open(QIODevice::WriteOnly)) {
@@ -202,9 +270,9 @@ QPixmap AlbumArtImageProvider::requestPixmap(const QString &id, QSize *size,
                   }
                 }
               };
-              writeDisk(id);
+              writeDisk(cleanId);
               if (!artOpt->artHash.empty() &&
-                  QString::fromStdString(artOpt->artHash) != id) {
+                  QString::fromStdString(artOpt->artHash) != cleanId) {
                 writeDisk(QString::fromStdString(artOpt->artHash));
               }
             }

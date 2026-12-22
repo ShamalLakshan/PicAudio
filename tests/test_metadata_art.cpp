@@ -5,6 +5,7 @@
 #include "adapters/ui_qt/providers/AlbumArtImageProvider.hpp"
 #include "adapters/ui_qt/providers/ArtistArtImageProvider.hpp"
 #include "adapters/ui_qt/providers/ArtistImageManager.hpp"
+#include "adapters/ui_qt/providers/CoverArtArchiveService.hpp"
 #include "adapters/ui_qt/providers/DeezerArtistImageService.hpp"
 #include "core/services/PlayerService.hpp"
 #include "mocks/MockAudioEnginePort.hpp"
@@ -510,9 +511,9 @@ TEST_F(MetadataArtTest, ImageProviderCachesBothAlbumIdAndArtHash) {
   provider.requestPixmap("alb_Sample Album_Sample Artist", &sz,
                          QSize(200, 200));
 
-  // Both alb_Sample Album_Sample Artist.jpg and <hash>.jpg should be written
-  EXPECT_TRUE(fs::exists(cacheDir / "alb_Sample Album_Sample Artist.jpg"));
-  EXPECT_TRUE(fs::exists(cacheDir / (hash + ".jpg")));
+  // Cache files use the magic-byte-verified extension (.png for PNG payloads)
+  EXPECT_TRUE(fs::exists(cacheDir / "alb_Sample Album_Sample Artist.png"));
+  EXPECT_TRUE(fs::exists(cacheDir / (hash + ".png")));
 }
 
 TEST_F(MetadataArtTest,
@@ -551,8 +552,8 @@ TEST_F(MetadataArtTest,
   QSize sz;
   provider.requestPixmap("alb_Legacy Album_Solo Artist", &sz, QSize(200, 200));
 
-  EXPECT_TRUE(fs::exists(cacheDir / "alb_Legacy Album_Solo Artist.jpg"));
-  EXPECT_TRUE(fs::exists(cacheDir / (artOpt->artHash + ".jpg")));
+  EXPECT_TRUE(fs::exists(cacheDir / "alb_Legacy Album_Solo Artist.png"));
+  EXPECT_TRUE(fs::exists(cacheDir / (artOpt->artHash + ".png")));
 }
 
 TEST_F(MetadataArtTest, ExtractsArtworkFromOpusXiphComment) {
@@ -869,4 +870,204 @@ TEST_F(MetadataArtTest, CueSheetParserCompanionResolutionSupportsWiderFormats) {
   EXPECT_EQ(adapters::CueSheetParser::resolveAudioFile(ttaCuePath.string(),
                                                        "CDImage.wav"),
             ttaCompanion.string());
+}
+
+TEST_F(MetadataArtTest, CueSheetUpdateWritesAtomicallyWithBackup) {
+  fs::path albumDir = m_testDir / "cue_edit_album";
+  fs::path backupDir = m_testDir / "cue_backups";
+  fs::create_directories(albumDir);
+
+  fs::path audioPath = albumDir / "Album.flac";
+  writeDummyFile(audioPath, {1, 2, 3, 4});
+
+  fs::path cuePath = albumDir / "Album.cue";
+  const std::string originalCue =
+      "REM GENRE Rock\n"
+      "REM DATE 1999\n"
+      "PERFORMER \"Old Band\"\n"
+      "TITLE \"Old Album\"\n"
+      "FILE \"Album.flac\" WAVE\n"
+      "  TRACK 01 AUDIO\n"
+      "    TITLE \"First\"\n"
+      "    PERFORMER \"Old Band\"\n"
+      "    INDEX 01 00:00:00\n"
+      "  TRACK 02 AUDIO\n"
+      "    TITLE \"Second\"\n"
+      "    PERFORMER \"Old Band\"\n"
+      "    INDEX 00 03:00:00\n"
+      "    INDEX 01 03:02:00\n";
+  {
+    std::ofstream ofs(cuePath, std::ios::binary);
+    ofs << originalCue;
+  }
+
+  std::unordered_map<std::string, std::string> updates = {
+      {"title", "Renamed Second"},
+      {"artist", "Guest Performer"},
+      {"album", "Remastered Album"},
+      {"year", "2024"},
+      {"genre", "Jazz"}};
+  std::string err;
+  ASSERT_TRUE(adapters::CueSheetParser::updateCueTrackTags(
+      cuePath.string(), 2, updates, backupDir.string(), &err))
+      << err;
+
+  // Original backup saved once under backupDir
+  bool foundBackup = false;
+  for (const auto &entry : fs::directory_iterator(backupDir)) {
+    if (entry.path().extension() == ".orig") {
+      foundBackup = true;
+      std::ifstream bif(entry.path(), std::ios::binary);
+      std::string backupContent((std::istreambuf_iterator<char>(bif)),
+                                std::istreambuf_iterator<char>());
+      EXPECT_EQ(backupContent, originalCue);
+    }
+  }
+  EXPECT_TRUE(foundBackup);
+
+  // Parsed virtual tracks reflect edits and preserve INDEX timestamps
+  auto parsed = adapters::CueSheetParser::parseFile(cuePath.string(), 400000);
+  ASSERT_EQ(parsed.size(), 2u);
+  EXPECT_EQ(parsed[0].album, "Remastered Album");
+  EXPECT_EQ(parsed[0].genre, "Jazz");
+  EXPECT_EQ(parsed[0].year, 2024u);
+  EXPECT_EQ(parsed[0].title, "First");
+  EXPECT_EQ(parsed[1].title, "Renamed Second");
+  EXPECT_EQ(parsed[1].artist, "Guest Performer");
+  EXPECT_EQ(parsed[1].startTimeMs, 182000u);
+  EXPECT_EQ(parsed[0].endTimeMs, 180000u);
+}
+
+TEST_F(MetadataArtTest, TagLibWriteCoverArtRoundTripAndCueSupport) {
+  ensureMetadataTestGuiApp();
+
+  // Build a valid tiny PNG image buffer via QImage
+  QImage img(16, 16, QImage::Format_RGBA8888);
+  img.fill(QColor(220, 60, 80, 255));
+  QByteArray pngBytes;
+  {
+    QBuffer buf(&pngBytes);
+    ASSERT_TRUE(buf.open(QIODevice::WriteOnly));
+    ASSERT_TRUE(img.save(&buf, "PNG"));
+  }
+  std::vector<uint8_t> imgData(pngBytes.begin(), pngBytes.end());
+
+  const std::vector<std::pair<std::string, std::string>> formats = {
+      {"test.flac", "flac"}, {"test.mp3", "libmp3lame"},
+      {"test.wav", "pcm_s16le"}, {"test.aiff", "pcm_s16be"},
+      {"test.m4a", "aac"}, {"test.ogg", "libvorbis"}};
+
+  adapters::TagLibMetadataAdapter adapter;
+  adapter.setArtworkPriority(true);
+
+  int testedCount = 0;
+  for (const auto &[filename, codec] : formats) {
+    fs::path outPath = m_testDir / filename;
+    std::string cmd = "ffmpeg -y -loglevel error -f lavfi -i anullsrc=r=44100:cl=stereo -t 0.5 -c:a " +
+                      codec + " \"" + outPath.string() + "\"";
+    if (std::system(cmd.c_str()) != 0 || !fs::exists(outPath)) {
+      continue; // Codec encoder may not be installed in this environment
+    }
+    ++testedCount;
+
+    std::string err;
+    EXPECT_TRUE(adapter.writeCoverArt(outPath.string(), imgData, "image/png", &err))
+        << filename << ": " << err;
+
+    auto art = adapter.extractArtwork(outPath.string());
+    ASSERT_TRUE(art.has_value()) << filename;
+    EXPECT_EQ(art->mimeType, "image/png") << filename;
+    EXPECT_EQ(art->data, imgData) << filename;
+
+    // Verify tag clearing works (comment + year + trackNumber)
+    EXPECT_TRUE(adapter.writeTags(
+        outPath.string(),
+        {{"title", "Test Song"}, {"comment", "Note"}, {"year", "2020"}, {"trackNumber", "3"}},
+        &err))
+        << filename << ": " << err;
+    EXPECT_TRUE(adapter.writeTags(
+        outPath.string(),
+        {{"comment", ""}, {"year", ""}, {"trackNumber", "0"}},
+        &err))
+        << filename << ": " << err;
+    auto extracted = adapter.extract(outPath.string());
+    ASSERT_TRUE(extracted.has_value()) << filename;
+    EXPECT_TRUE(extracted->comment.empty()) << filename;
+    EXPECT_EQ(extracted->year, 0u) << filename;
+    EXPECT_EQ(extracted->trackNumber, 0u) << filename;
+
+    // Remove artwork cleanly
+    EXPECT_TRUE(adapter.removeCoverArt(outPath.string(), &err))
+        << filename << ": " << err;
+    auto removed = adapter.extractArtwork(outPath.string());
+    EXPECT_FALSE(removed.has_value()) << filename;
+
+    // Embedding via #cue:<n> path writes to container; writeTags rejects #cue:<n>
+    const std::string cueVirtualPath = outPath.string() + "#cue:2";
+    EXPECT_TRUE(adapter.writeCoverArt(cueVirtualPath, imgData, "image/png", &err))
+        << filename << ": " << err;
+    EXPECT_TRUE(adapter.extractArtwork(outPath.string()).has_value()) << filename;
+    EXPECT_FALSE(adapter.writeTags(cueVirtualPath, {{"title", "No"}}, &err));
+  }
+  EXPECT_GT(testedCount, 0);
+}
+
+TEST_F(MetadataArtTest, SqliteAllowsClearingTrackComment) {
+  adapters::SqliteDatabaseAdapter db;
+  std::string dbPath = (m_testDir / "test_clear_comment.db").string();
+  ASSERT_TRUE(db.initialize(dbPath));
+
+  core::Track t;
+  t.id = "trk_comment";
+  t.filePath = "/music/comment.flac";
+  t.title = "Song";
+  t.artist = "Artist";
+  t.album = "Album";
+  t.comment = "Initial note";
+  ASSERT_TRUE(db.saveTrack(t));
+
+  t.comment.clear();
+  ASSERT_TRUE(db.saveTrack(t));
+
+  auto loaded = db.getTrackById("trk_comment");
+  ASSERT_TRUE(loaded.has_value());
+  EXPECT_TRUE(loaded->comment.empty());
+}
+
+TEST_F(MetadataArtTest, CoverArtArchiveParsesMusicBrainzJsonAndPrioritizesFrontCover) {
+  const QByteArray sampleJson = R"JSON({
+    "releases": [
+      {
+        "id": "rel-no-art",
+        "title": "No Art Edition",
+        "date": "2021-05-01",
+        "country": "US",
+        "track-count": 10,
+        "artist-credit": [{"name": "Artist A"}],
+        "media": [{"format": "CD"}],
+        "cover-art-archive": {"front": false}
+      },
+      {
+        "id": "rel-with-art",
+        "title": "Cover Edition",
+        "date": "2022",
+        "country": "JP",
+        "track-count": 12,
+        "artist-credit": [{"name": "Artist A", "joinphrase": " & "}, {"name": "Artist B"}],
+        "media": [{"format": "Vinyl"}],
+        "cover-art-archive": {"front": true}
+      }
+    ]
+  })JSON";
+
+  const auto parsed =
+      adapters::CoverArtArchiveService::parseMusicBrainzReleases(sampleJson);
+  ASSERT_EQ(parsed.size(), 2);
+  EXPECT_EQ(parsed[0].mbid, "rel-with-art");
+  EXPECT_TRUE(parsed[0].hasFrontCover);
+  EXPECT_EQ(parsed[0].artist, "Artist A & Artist B");
+  EXPECT_EQ(parsed[0].year, "2022");
+  EXPECT_EQ(parsed[0].country, "JP");
+  EXPECT_EQ(parsed[0].format, "Vinyl");
+  EXPECT_EQ(parsed[1].mbid, "rel-no-art");
 }

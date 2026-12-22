@@ -40,6 +40,7 @@
 #endif
 #include <taglib/tag.h>
 #include <taglib/tbytevector.h>
+#include <taglib/textidentificationframe.h>
 #include <taglib/tfile.h>
 #include <taglib/tpropertymap.h>
 #if __has_include(<taglib/trueaudiofile.h>)
@@ -123,6 +124,23 @@ std::vector<std::string>
 TagLibMetadataAdapter::allowedFilterGroups() const {
   std::lock_guard<std::mutex> lock(m_cacheMutex);
   return m_allowedFilterGroups;
+}
+
+std::string TagLibMetadataAdapter::stripCueSuffix(const std::string &filePath) {
+  auto cuePos = filePath.find("#cue:");
+  if (cuePos != std::string::npos) {
+    return filePath.substr(0, cuePos);
+  }
+  return filePath;
+}
+
+void TagLibMetadataAdapter::invalidateFolderCacheForFile(
+    const std::string &filePath) {
+  const std::string clean = stripCueSuffix(filePath);
+  const fs::path dir = pathFromUtf8(clean).parent_path();
+  const std::string dirKey = dir.lexically_normal().string();
+  std::lock_guard<std::mutex> lock(m_cacheMutex);
+  m_folderArtCache.erase(dirKey);
 }
 
 std::string TagLibMetadataAdapter::toLower(std::string s) {
@@ -248,10 +266,8 @@ TagLibMetadataAdapter::extractFromId3v2(TagLib::ID3v2::Tag *id3v2) {
     if (!picData.isEmpty()) {
       core::ExtractedArtwork art;
       art.data.assign(picData.data(), picData.data() + picData.size());
-      std::string mime = selected->mimeType().to8Bit(true);
-      art.mimeType = mime.empty()
-                         ? detectMimeType(art.data.data(), art.data.size())
-                         : mime;
+      // Validate actual payload magic bytes instead of trusting container MIME
+      art.mimeType = detectMimeType(art.data.data(), art.data.size());
       art.artHash = computeHash(art.data.data(), art.data.size());
       return art;
     }
@@ -393,10 +409,8 @@ TagLibMetadataAdapter::extractEmbeddedArtwork(const std::string &filePath) {
         if (!picData.isEmpty()) {
           core::ExtractedArtwork art;
           art.data.assign(picData.data(), picData.data() + picData.size());
-          std::string mime = selectedPic->mimeType().to8Bit(true);
-          art.mimeType = mime.empty()
-                             ? detectMimeType(art.data.data(), art.data.size())
-                             : mime;
+          // Validate actual payload magic bytes instead of trusting container MIME
+          art.mimeType = detectMimeType(art.data.data(), art.data.size());
           art.artHash = computeHash(art.data.data(), art.data.size());
           return art;
         }
@@ -823,8 +837,15 @@ TagLibMetadataAdapter::extractMultiple(const std::string &filePath) {
 std::optional<core::Track>
 TagLibMetadataAdapter::extract(const std::string &filePath) {
   std::string cleanPath = filePath;
+  uint32_t requestedCueTrack = 0;
   auto cuePos = cleanPath.find("#cue:");
   if (cuePos != std::string::npos) {
+    try {
+      requestedCueTrack =
+          static_cast<uint32_t>(std::stoul(cleanPath.substr(cuePos + 5)));
+    } catch (...) {
+      requestedCueTrack = 0;
+    }
     cleanPath = cleanPath.substr(0, cuePos);
   }
 
@@ -835,6 +856,20 @@ TagLibMetadataAdapter::extract(const std::string &filePath) {
       return multi.front();
     }
     return std::nullopt;
+  }
+
+  // If a CUE virtual track was requested, resolve its metadata from the
+  // companion .cue file rather than returning whole-album container metadata.
+  if (requestedCueTrack > 0) {
+    const std::string cuePath = CueSheetParser::findCompanionCueFile(cleanPath);
+    if (!cuePath.empty()) {
+      auto cueTracks = CueSheetParser::parseFile(cuePath);
+      for (const auto &ct : cueTracks) {
+        if (ct.trackNumber == requestedCueTrack) {
+          return ct;
+        }
+      }
+    }
   }
 
   const fs::path p = pathFromUtf8(cleanPath);
@@ -1273,19 +1308,43 @@ std::string TagLibMetadataAdapter::extractLyrics(const std::string &filePath) {
     }
   }
 
-  std::string ext = getFileExtension(cleanPath);
-  if (ext == ".mp3" || ext == ".mp2" || ext == ".mp1" || ext == ".mpa" ||
-      ext == ".aiff" || ext == ".aif" || ext == ".aifc" || ext == ".wav") {
-    TagLib::MPEG::File mpegFile(tlPath);
-    if (mpegFile.isValid() && mpegFile.ID3v2Tag()) {
-      const auto &frames = mpegFile.ID3v2Tag()->frameList("USLT");
-      if (!frames.isEmpty()) {
-        auto *uslt = dynamic_cast<TagLib::ID3v2::UnsynchronizedLyricsFrame *>(
-            frames.front());
-        if (uslt) {
-          return uslt->text().to8Bit(true);
-        }
+  auto readUslt = [](TagLib::ID3v2::Tag *id3v2) -> std::string {
+    if (!id3v2) {
+      return "";
+    }
+    const auto &frames = id3v2->frameList("USLT");
+    if (!frames.isEmpty()) {
+      auto *uslt = dynamic_cast<TagLib::ID3v2::UnsynchronizedLyricsFrame *>(
+          frames.front());
+      if (uslt) {
+        return uslt->text().to8Bit(true);
       }
+    }
+    return "";
+  };
+
+  std::string ext = getFileExtension(cleanPath);
+  if (ext == ".mp3" || ext == ".mp2" || ext == ".mp1" || ext == ".mpa") {
+    TagLib::MPEG::File mpegFile(tlPath);
+    if (mpegFile.isValid()) {
+      std::string res = readUslt(mpegFile.ID3v2Tag());
+      if (!res.empty())
+        return res;
+    }
+  } else if (ext == ".wav") {
+    TagLib::RIFF::WAV::File wavFile(tlPath);
+    if (wavFile.isValid() && wavFile.hasID3v2Tag()) {
+      std::string res = readUslt(wavFile.ID3v2Tag());
+      if (!res.empty())
+        return res;
+    }
+  } else if (ext == ".aiff" || ext == ".aif" || ext == ".aifc") {
+    TagLib::RIFF::AIFF::File aiffFile(tlPath);
+    if (aiffFile.isValid() && aiffFile.hasID3v2Tag()) {
+      std::string res =
+          readUslt(dynamic_cast<TagLib::ID3v2::Tag *>(aiffFile.tag()));
+      if (!res.empty())
+        return res;
     }
   } else if (ext == ".flac") {
     TagLib::FLAC::File flacFile(tlPath);
@@ -1309,172 +1368,415 @@ std::string TagLibMetadataAdapter::extractLyrics(const std::string &filePath) {
   return "";
 }
 
-bool TagLibMetadataAdapter::writeTags(
-    const std::string &filePath,
-    const std::unordered_map<std::string, std::string> &tags) {
-  const fs::path srcPath = pathFromUtf8(filePath);
-  if (!fs::exists(srcPath))
-    return false;
+namespace {
 
-  std::string tempPath = filePath + ".picaudio_tmp";
-  const fs::path tmpFsPath = pathFromUtf8(tempPath);
+bool copyForAtomicEdit(const fs::path &srcPath, const std::string &cleanPath,
+                       std::string &outTempPath, fs::path &outTmpFsPath,
+                       std::string *outError) {
   std::error_code ec;
-  fs::copy_file(srcPath, tmpFsPath, fs::copy_options::overwrite_existing, ec);
-  if (ec)
+  if (!fs::exists(srcPath, ec) || !fs::is_regular_file(srcPath, ec)) {
+    if (outError)
+      *outError = "Audio file not found.";
     return false;
-
-  bool ok = false;
-  {
-    TagLib::FileRef f(toTagLibFileName(tempPath));
-    if (!f.isNull() && f.file() && f.file()->isValid()) {
-      TagLib::PropertyMap props = f.file()->properties();
-
-      auto updateProp = [&](const std::string &key,
-                            const std::string &propName) {
-        auto it = tags.find(key);
-        if (it != tags.end()) {
-          if (it->second.empty()) {
-            props.erase(propName.c_str());
-          } else {
-            TagLib::StringList list;
-            list.append(TagLib::String(it->second, TagLib::String::UTF8));
-            props.replace(propName.c_str(), list);
-          }
-        }
-      };
-
-      updateProp("title", "TITLE");
-      updateProp("artist", "ARTIST");
-      updateProp("album", "ALBUM");
-      updateProp("albumArtist", "ALBUMARTIST");
-      updateProp("genre", "GENRE");
-      updateProp("year", "DATE");
-      updateProp("trackNumber", "TRACKNUMBER");
-      updateProp("discNumber", "DISCNUMBER");
-      updateProp("comment", "COMMENT");
-
-      f.file()->setProperties(props);
-
-      if (f.tag()) {
-        auto it = tags.find("title");
-        if (it != tags.end())
-          f.tag()->setTitle(TagLib::String(it->second, TagLib::String::UTF8));
-        it = tags.find("artist");
-        if (it != tags.end())
-          f.tag()->setArtist(TagLib::String(it->second, TagLib::String::UTF8));
-        it = tags.find("album");
-        if (it != tags.end())
-          f.tag()->setAlbum(TagLib::String(it->second, TagLib::String::UTF8));
-        it = tags.find("genre");
-        if (it != tags.end())
-          f.tag()->setGenre(TagLib::String(it->second, TagLib::String::UTF8));
-        it = tags.find("year");
-        if (it != tags.end()) {
-          try {
-            f.tag()->setYear(std::stoi(it->second));
-          } catch (...) {
-          }
-        }
-        it = tags.find("trackNumber");
-        if (it != tags.end()) {
-          try {
-            f.tag()->setTrack(std::stoi(it->second));
-          } catch (...) {
-          }
-        }
-        it = tags.find("comment");
-        if (it != tags.end())
-          f.tag()->setComment(TagLib::String(it->second, TagLib::String::UTF8));
-      }
-
-      ok = f.file()->save();
-    }
   }
 
-  if (ok) {
-    fs::rename(tmpFsPath, srcPath, ec);
-    if (!ec) {
-      return true;
-    }
+  const auto perms = fs::status(srcPath, ec).permissions();
+  if (!ec && (perms & fs::perms::owner_write) == fs::perms::none &&
+      (perms & fs::perms::group_write) == fs::perms::none &&
+      (perms & fs::perms::others_write) == fs::perms::none) {
+    if (outError)
+      *outError = "Audio file is read-only.";
+    return false;
   }
+  ec.clear();
 
-  fs::remove(tmpFsPath, ec);
-  return false;
+  outTempPath = cleanPath + ".picaudio_tmp";
+  outTmpFsPath = pathFromUtf8(outTempPath);
+  fs::copy_file(srcPath, outTmpFsPath, fs::copy_options::overwrite_existing,
+                ec);
+  if (ec) {
+    if (outError)
+      *outError = "Failed to create temporary file: " + ec.message();
+    return false;
+  }
+  return true;
 }
 
-bool TagLibMetadataAdapter::writeRating(const std::string &filePath,
-                                        int rating) {
-  const fs::path srcPath = pathFromUtf8(filePath);
-  if (!fs::exists(srcPath))
-    return false;
-
-  std::string tempPath = filePath + ".picaudio_tmp";
-  const fs::path tmpFsPath = pathFromUtf8(tempPath);
+bool finalizeAtomicEdit(const fs::path &tmpFsPath, const fs::path &srcPath,
+                        std::string *outError) {
   std::error_code ec;
-  fs::copy_file(srcPath, tmpFsPath, fs::copy_options::overwrite_existing, ec);
-  if (ec)
+  const auto sz = fs::file_size(tmpFsPath, ec);
+  if (ec || sz == 0) {
+    fs::remove(tmpFsPath, ec);
+    if (outError)
+      *outError = "Modified file was empty or unreadable; original preserved.";
     return false;
+  }
+
+  fs::rename(tmpFsPath, srcPath, ec);
+  if (ec) {
+#if defined(_WIN32)
+    fs::remove(srcPath, ec);
+    ec.clear();
+    fs::rename(tmpFsPath, srcPath, ec);
+#endif
+  }
+  if (ec) {
+    fs::remove(tmpFsPath, ec);
+    if (outError)
+      *outError = "Failed to replace audio file: " + ec.message();
+    return false;
+  }
+  return true;
+}
+
+void setId3v2Picture(TagLib::ID3v2::Tag *id3v2,
+                     const std::vector<uint8_t> &imageData,
+                     const std::string &mimeType) {
+  auto frames = id3v2->frameList("APIC");
+  for (auto *f : frames) {
+    id3v2->removeFrame(f);
+  }
+  auto *apic = new TagLib::ID3v2::AttachedPictureFrame();
+  apic->setMimeType(TagLib::String(mimeType, TagLib::String::UTF8));
+  apic->setType(TagLib::ID3v2::AttachedPictureFrame::FrontCover);
+  apic->setPicture(TagLib::ByteVector(
+      reinterpret_cast<const char *>(imageData.data()), imageData.size()));
+  id3v2->addFrame(apic);
+}
+
+bool clearId3v2Pictures(TagLib::ID3v2::Tag *id3v2) {
+  if (!id3v2) {
+    return false;
+  }
+  auto frames = id3v2->frameList("APIC");
+  for (auto *f : frames) {
+    id3v2->removeFrame(f);
+  }
+  auto picFrames = id3v2->frameList("PIC");
+  for (auto *f : picFrames) {
+    id3v2->removeFrame(f);
+  }
+  return true;
+}
+
+void clearRawXiphPictureFields(TagLib::Ogg::XiphComment *xiph) {
+  if (!xiph) {
+    return;
+  }
+  std::vector<TagLib::String> keysToRemove;
+  for (const auto &[k, _] : xiph->fieldListMap()) {
+    std::string lower = k.to8Bit(true);
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return std::tolower(c); });
+    if (lower == "metadata_block_picture" || lower == "coverart" ||
+        lower == "coverartmime") {
+      keysToRemove.push_back(k);
+    }
+  }
+  for (const auto &k : keysToRemove) {
+    xiph->removeFields(k);
+  }
+}
+
+void setXiphPicture(TagLib::Ogg::XiphComment *xiph,
+                    const std::vector<uint8_t> &imageData,
+                    const std::string &mimeType) {
+  xiph->removeAllPictures();
+  clearRawXiphPictureFields(xiph);
+  auto *pic = new TagLib::FLAC::Picture();
+  pic->setData(TagLib::ByteVector(
+      reinterpret_cast<const char *>(imageData.data()), imageData.size()));
+  pic->setType(TagLib::FLAC::Picture::FrontCover);
+  pic->setMimeType(TagLib::String(mimeType, TagLib::String::UTF8));
+  xiph->addPicture(pic);
+}
+
+std::string extensionForMime(const std::string &mimeType) {
+  if (mimeType == "image/png")
+    return "png";
+  if (mimeType == "image/webp")
+    return "webp";
+  if (mimeType == "image/gif")
+    return "gif";
+  if (mimeType == "image/bmp")
+    return "bmp";
+  return "jpg";
+}
+
+void setApePicture(TagLib::APE::Tag *ape,
+                   const std::vector<uint8_t> &imageData,
+                   const std::string &mimeType) {
+  ape->removeItem("Cover Art (Front)");
+  ape->removeItem("Cover Art");
+  const std::string header = "cover." + extensionForMime(mimeType);
+  TagLib::ByteVector blob(header.c_str(), header.size());
+  blob.append('\0');
+  blob.append(TagLib::ByteVector(
+      reinterpret_cast<const char *>(imageData.data()), imageData.size()));
+  TagLib::APE::Item item("Cover Art (Front)", blob, true);
+  item.setType(TagLib::APE::Item::Binary);
+  ape->setItem("Cover Art (Front)", item);
+}
+
+} // namespace
+
+bool TagLibMetadataAdapter::writeTags(
+    const std::string &filePath,
+    const std::unordered_map<std::string, std::string> &tags,
+    std::string *outError) {
+  if (filePath.find("#cue:") != std::string::npos) {
+    if (outError) {
+      *outError = "CUE virtual track tags cannot overwrite the single-image "
+                  "container file directly.";
+    }
+    return false;
+  }
+
+  const fs::path srcPath = pathFromUtf8(filePath);
+  std::string tempPath;
+  fs::path tmpFsPath;
+  if (!copyForAtomicEdit(srcPath, filePath, tempPath, tmpFsPath, outError)) {
+    return false;
+  }
 
   bool ok = false;
-  std::string ext = getFileExtension(filePath);
+  const std::string ext = getFileExtension(filePath);
   const TagLib::FileName tlTempPath = toTagLibFileName(tempPath);
 
-  if (ext == ".mp3" || ext == ".mp2" || ext == ".mp1" || ext == ".aiff" ||
-      ext == ".aif" || ext == ".wav") {
-    TagLib::MPEG::File mpegFile(tlTempPath);
-    if (mpegFile.isValid()) {
-      auto *id3v2 = mpegFile.ID3v2Tag(true);
-      if (id3v2) {
-        int popmRating = 0;
-        switch (rating) {
-        case 1:
-          popmRating = 1;
-          break;
-        case 2:
-          popmRating = 64;
-          break;
-        case 3:
-          popmRating = 128;
-          break;
-        case 4:
-          popmRating = 196;
-          break;
-        case 5:
-          popmRating = 255;
-          break;
-        default:
-          popmRating = 0;
-          break;
-        }
+  auto parseNonNegInt = [](const std::string &s) -> int {
+    if (s.empty())
+      return 0;
+    try {
+      int v = std::stoi(s);
+      return v > 0 ? v : 0;
+    } catch (...) {
+      return 0;
+    }
+  };
 
-        auto frames = id3v2->frameList("POPM");
-        for (auto *f : frames) {
-          id3v2->removeFrame(f);
-        }
+  auto applyToFile = [&](TagLib::File *file) {
+    TagLib::PropertyMap props = file->properties();
 
-        if (popmRating > 0) {
-          auto *popm = new TagLib::ID3v2::PopularimeterFrame();
-          popm->setEmail("picaudio@local");
-          popm->setRating(popmRating);
-          popm->setCounter(0);
-          id3v2->addFrame(popm);
+    auto updateProp = [&](const std::string &key, const std::string &propName) {
+      auto it = tags.find(key);
+      if (it == tags.end())
+        return;
+      if (it->second.empty() ||
+          ((propName == "DATE" || propName == "TRACKNUMBER" ||
+            propName == "DISCNUMBER") &&
+           parseNonNegInt(it->second) == 0)) {
+        props.erase(propName.c_str());
+      } else {
+        TagLib::StringList list;
+        list.append(TagLib::String(it->second, TagLib::String::UTF8));
+        props.replace(propName.c_str(), list);
+      }
+    };
+
+    updateProp("title", "TITLE");
+    updateProp("artist", "ARTIST");
+    updateProp("album", "ALBUM");
+    updateProp("albumArtist", "ALBUMARTIST");
+    updateProp("genre", "GENRE");
+    updateProp("year", "DATE");
+    updateProp("trackNumber", "TRACKNUMBER");
+    updateProp("discNumber", "DISCNUMBER");
+    updateProp("comment", "COMMENT");
+
+    file->setProperties(props);
+
+    if (file->tag()) {
+      auto it = tags.find("title");
+      if (it != tags.end())
+        file->tag()->setTitle(TagLib::String(it->second, TagLib::String::UTF8));
+      it = tags.find("artist");
+      if (it != tags.end())
+        file->tag()->setArtist(TagLib::String(it->second, TagLib::String::UTF8));
+      it = tags.find("album");
+      if (it != tags.end())
+        file->tag()->setAlbum(TagLib::String(it->second, TagLib::String::UTF8));
+      it = tags.find("genre");
+      if (it != tags.end())
+        file->tag()->setGenre(TagLib::String(it->second, TagLib::String::UTF8));
+      it = tags.find("year");
+      if (it != tags.end())
+        file->tag()->setYear(static_cast<unsigned int>(parseNonNegInt(it->second)));
+      it = tags.find("trackNumber");
+      if (it != tags.end())
+        file->tag()->setTrack(static_cast<unsigned int>(parseNonNegInt(it->second)));
+      it = tags.find("comment");
+      if (it != tags.end())
+        file->tag()->setComment(TagLib::String(it->second, TagLib::String::UTF8));
+    }
+
+    // Write container-specific album artist frames reliably
+    auto aaIt = tags.find("albumArtist");
+    if (aaIt != tags.end()) {
+      if (auto *id3 = dynamic_cast<TagLib::ID3v2::Tag *>(file->tag())) {
+        id3->removeFrames("TPE2");
+        if (!aaIt->second.empty()) {
+          auto *frame = new TagLib::ID3v2::TextIdentificationFrame(
+              "TPE2", TagLib::String::UTF8);
+          frame->setText(TagLib::String(aaIt->second, TagLib::String::UTF8));
+          id3->addFrame(frame);
+        }
+      }
+    }
+  };
+
+  {
+    if (ext == ".wav") {
+      TagLib::RIFF::WAV::File wavFile(tlTempPath);
+      if (wavFile.isValid()) {
+        applyToFile(&wavFile);
+        ok = wavFile.save();
+      }
+    } else if (ext == ".aiff" || ext == ".aif" || ext == ".aifc") {
+      TagLib::RIFF::AIFF::File aiffFile(tlTempPath);
+      if (aiffFile.isValid()) {
+        applyToFile(&aiffFile);
+        ok = aiffFile.save();
+      }
+    } else if (ext == ".mp3" || ext == ".mp2" || ext == ".mp1" ||
+               ext == ".mpa") {
+      TagLib::MPEG::File mpegFile(tlTempPath);
+      if (mpegFile.isValid()) {
+        applyToFile(&mpegFile);
+        auto aaIt = tags.find("albumArtist");
+        if (aaIt != tags.end() && mpegFile.ID3v2Tag(true)) {
+          auto *id3 = mpegFile.ID3v2Tag(true);
+          id3->removeFrames("TPE2");
+          if (!aaIt->second.empty()) {
+            auto *frame = new TagLib::ID3v2::TextIdentificationFrame(
+                "TPE2", TagLib::String::UTF8);
+            frame->setText(TagLib::String(aaIt->second, TagLib::String::UTF8));
+            id3->addFrame(frame);
+          }
         }
         ok = mpegFile.save();
+      }
+    } else if (ext == ".m4a" || ext == ".mp4" || ext == ".alac" ||
+               ext == ".m4b" || ext == ".m4r") {
+      TagLib::MP4::File mp4File(tlTempPath);
+      if (mp4File.isValid() && mp4File.tag()) {
+        applyToFile(&mp4File);
+        auto aaIt = tags.find("albumArtist");
+        if (aaIt != tags.end()) {
+          if (aaIt->second.empty()) {
+            mp4File.tag()->removeItem("aART");
+          } else {
+            mp4File.tag()->setItem(
+                "aART",
+                TagLib::StringList(
+                    TagLib::String(aaIt->second, TagLib::String::UTF8)));
+          }
+        }
+        ok = mp4File.save();
+      }
+    } else {
+      TagLib::FileRef f(tlTempPath);
+      if (!f.isNull() && f.file() && f.file()->isValid()) {
+        applyToFile(f.file());
+        ok = f.file()->save();
+      }
+    }
+  }
+
+  if (!ok) {
+    std::error_code rmEc;
+    fs::remove(tmpFsPath, rmEc);
+    if (outError && outError->empty()) {
+      *outError = "TagLib failed to save tags for format '" + ext + "'.";
+    }
+    return false;
+  }
+
+  return finalizeAtomicEdit(tmpFsPath, srcPath, outError);
+}
+
+bool TagLibMetadataAdapter::writeRating(const std::string &filePath, int rating,
+                                        std::string *outError) {
+  const std::string cleanPath = stripCueSuffix(filePath);
+  const fs::path srcPath = pathFromUtf8(cleanPath);
+  std::string tempPath;
+  fs::path tmpFsPath;
+  if (!copyForAtomicEdit(srcPath, cleanPath, tempPath, tmpFsPath, outError)) {
+    return false;
+  }
+
+  bool ok = false;
+  const std::string ext = getFileExtension(cleanPath);
+  const TagLib::FileName tlTempPath = toTagLibFileName(tempPath);
+
+  auto setId3v2Popm = [&](TagLib::ID3v2::Tag *id3v2) {
+    int popmRating = 0;
+    switch (rating) {
+    case 1:
+      popmRating = 1;
+      break;
+    case 2:
+      popmRating = 64;
+      break;
+    case 3:
+      popmRating = 128;
+      break;
+    case 4:
+      popmRating = 196;
+      break;
+    case 5:
+      popmRating = 255;
+      break;
+    default:
+      popmRating = 0;
+      break;
+    }
+
+    auto frames = id3v2->frameList("POPM");
+    for (auto *f : frames) {
+      id3v2->removeFrame(f);
+    }
+
+    if (popmRating > 0) {
+      auto *popm = new TagLib::ID3v2::PopularimeterFrame();
+      popm->setEmail("picaudio@local");
+      popm->setRating(popmRating);
+      popm->setCounter(0);
+      id3v2->addFrame(popm);
+    }
+  };
+
+  if (ext == ".mp3" || ext == ".mp2" || ext == ".mp1" || ext == ".mpa") {
+    TagLib::MPEG::File mpegFile(tlTempPath);
+    if (mpegFile.isValid() && mpegFile.ID3v2Tag(true)) {
+      setId3v2Popm(mpegFile.ID3v2Tag(true));
+      ok = mpegFile.save();
+    }
+  } else if (ext == ".wav") {
+    TagLib::RIFF::WAV::File wavFile(tlTempPath);
+    if (wavFile.isValid() && wavFile.ID3v2Tag()) {
+      setId3v2Popm(wavFile.ID3v2Tag());
+      ok = wavFile.save();
+    }
+  } else if (ext == ".aiff" || ext == ".aif" || ext == ".aifc") {
+    TagLib::RIFF::AIFF::File aiffFile(tlTempPath);
+    if (aiffFile.isValid()) {
+      if (auto *id3v2 = dynamic_cast<TagLib::ID3v2::Tag *>(aiffFile.tag())) {
+        setId3v2Popm(id3v2);
+        ok = aiffFile.save();
       }
     }
   } else if (ext == ".flac") {
     TagLib::FLAC::File flacFile(tlTempPath);
-    if (flacFile.isValid()) {
+    if (flacFile.isValid() && flacFile.xiphComment(true)) {
       auto *xiph = flacFile.xiphComment(true);
-      if (xiph) {
-        xiph->removeFields("RATING");
-        if (rating > 0) {
-          xiph->addField("RATING", std::to_string(rating * 20));
-        }
-        ok = flacFile.save();
+      xiph->removeFields("RATING");
+      if (rating > 0) {
+        xiph->addField("RATING", std::to_string(rating * 20));
       }
+      ok = flacFile.save();
     }
-  } else if (ext == ".ogg") {
+  } else if (ext == ".ogg" || ext == ".oga") {
     TagLib::Ogg::Vorbis::File oggFile(tlTempPath);
     if (oggFile.isValid() && oggFile.tag()) {
       auto *xiph = oggFile.tag();
@@ -1498,80 +1800,151 @@ bool TagLibMetadataAdapter::writeRating(const std::string &filePath,
     TagLib::FileRef f(tlTempPath);
     if (!f.isNull() && f.file() && f.file()->isValid()) {
       auto props = f.file()->properties();
-      props.replace("RATING", TagLib::StringList(std::to_string(rating)));
+      if (rating > 0) {
+        props.replace("RATING", TagLib::StringList(std::to_string(rating)));
+      } else {
+        props.erase("RATING");
+      }
       f.file()->setProperties(props);
       ok = f.file()->save();
     }
   }
 
-  if (ok) {
-    fs::rename(tmpFsPath, srcPath, ec);
-    if (!ec) {
-      return true;
-    }
+  if (!ok) {
+    std::error_code rmEc;
+    fs::remove(tmpFsPath, rmEc);
+    if (outError)
+      *outError = "Failed to save rating for format '" + ext + "'.";
+    return false;
   }
 
-  fs::remove(tmpFsPath, ec);
-  return false;
+  return finalizeAtomicEdit(tmpFsPath, srcPath, outError);
 }
 
 bool TagLibMetadataAdapter::writeCoverArt(const std::string &filePath,
                                           const std::vector<uint8_t> &imageData,
-                                          const std::string &mimeType) {
-  const fs::path srcPath = pathFromUtf8(filePath);
-  if (!fs::exists(srcPath) || imageData.empty())
+                                          const std::string &mimeType,
+                                          std::string *outError) {
+  if (imageData.empty()) {
+    if (outError)
+      *outError = "Image data is empty.";
     return false;
+  }
 
-  std::string tempPath = filePath + ".picaudio_tmp";
-  const fs::path tmpFsPath = pathFromUtf8(tempPath);
-  std::error_code ec;
-  fs::copy_file(srcPath, tmpFsPath, fs::copy_options::overwrite_existing, ec);
-  if (ec)
+  const std::string cleanPath = stripCueSuffix(filePath);
+  const fs::path srcPath = pathFromUtf8(cleanPath);
+  std::string tempPath;
+  fs::path tmpFsPath;
+  if (!copyForAtomicEdit(srcPath, cleanPath, tempPath, tmpFsPath, outError)) {
     return false;
+  }
+
+  // Always trust actual binary header over caller-supplied MIME
+  const std::string realMime =
+      detectMimeType(imageData.data(), imageData.size());
+  (void)mimeType;
 
   bool ok = false;
-  std::string ext = getFileExtension(filePath);
+  bool formatSupported = true;
+  const std::string ext = getFileExtension(cleanPath);
   const TagLib::FileName tlTempPath = toTagLibFileName(tempPath);
 
-  if (ext == ".mp3" || ext == ".mp2" || ext == ".mp1" || ext == ".aiff" ||
-      ext == ".aif" || ext == ".wav") {
+  if (ext == ".mp3" || ext == ".mp2" || ext == ".mp1" || ext == ".mpa") {
     TagLib::MPEG::File mpegFile(tlTempPath);
-    if (mpegFile.isValid()) {
-      auto *id3v2 = mpegFile.ID3v2Tag(true);
-      if (id3v2) {
-        auto frames = id3v2->frameList("APIC");
-        for (auto *f : frames) {
-          id3v2->removeFrame(f);
-        }
-        auto *apic = new TagLib::ID3v2::AttachedPictureFrame();
-        apic->setMimeType(TagLib::String(mimeType, TagLib::String::UTF8));
-        apic->setType(TagLib::ID3v2::AttachedPictureFrame::FrontCover);
-        apic->setPicture(
-            TagLib::ByteVector(reinterpret_cast<const char *>(imageData.data()),
-                               imageData.size()));
-        id3v2->addFrame(apic);
-        ok = mpegFile.save();
+    if (mpegFile.isValid() && mpegFile.ID3v2Tag(true)) {
+      setId3v2Picture(mpegFile.ID3v2Tag(true), imageData, realMime);
+      ok = mpegFile.save();
+    }
+  } else if (ext == ".wav") {
+    TagLib::RIFF::WAV::File wavFile(tlTempPath);
+    if (wavFile.isValid() && wavFile.ID3v2Tag()) {
+      setId3v2Picture(wavFile.ID3v2Tag(), imageData, realMime);
+      ok = wavFile.save();
+    }
+  } else if (ext == ".aiff" || ext == ".aif" || ext == ".aifc") {
+    TagLib::RIFF::AIFF::File aiffFile(tlTempPath);
+    if (aiffFile.isValid()) {
+      if (auto *id3v2 = dynamic_cast<TagLib::ID3v2::Tag *>(aiffFile.tag())) {
+        setId3v2Picture(id3v2, imageData, realMime);
+        ok = aiffFile.save();
       }
     }
   } else if (ext == ".flac") {
     TagLib::FLAC::File flacFile(tlTempPath);
     if (flacFile.isValid()) {
       flacFile.removePictures();
+      if (flacFile.xiphComment()) {
+        flacFile.xiphComment()->removeAllPictures();
+        clearRawXiphPictureFields(flacFile.xiphComment());
+      }
+      if (flacFile.ID3v2Tag()) {
+        clearId3v2Pictures(flacFile.ID3v2Tag());
+      }
       auto *pic = new TagLib::FLAC::Picture();
       pic->setData(TagLib::ByteVector(
           reinterpret_cast<const char *>(imageData.data()), imageData.size()));
       pic->setType(TagLib::FLAC::Picture::FrontCover);
-      pic->setMimeType(TagLib::String(mimeType, TagLib::String::UTF8));
+      pic->setMimeType(TagLib::String(realMime, TagLib::String::UTF8));
       flacFile.addPicture(pic);
       ok = flacFile.save();
     }
+  } else if (ext == ".ogg" || ext == ".oga") {
+    TagLib::Ogg::Vorbis::File vorbisFile(tlTempPath);
+    if (vorbisFile.isValid() && vorbisFile.tag()) {
+      setXiphPicture(vorbisFile.tag(), imageData, realMime);
+      ok = vorbisFile.save();
+    }
+#if defined(PIC_AUDIO_HAS_TAGLIB_OGGFLAC)
+    if (!ok) {
+      TagLib::Ogg::FLAC::File oggFlacFile(tlTempPath);
+      if (oggFlacFile.isValid() && oggFlacFile.tag()) {
+        setXiphPicture(oggFlacFile.tag(), imageData, realMime);
+        ok = oggFlacFile.save();
+      }
+    }
+#endif
+    if (!ok) {
+      TagLib::Ogg::Opus::File opusFile(tlTempPath);
+      if (opusFile.isValid() && opusFile.tag()) {
+        setXiphPicture(opusFile.tag(), imageData, realMime);
+        ok = opusFile.save();
+      }
+    }
+  } else if (ext == ".opus" || ext == ".spx") {
+    TagLib::Ogg::Opus::File opusFile(tlTempPath);
+    if (opusFile.isValid() && opusFile.tag()) {
+      setXiphPicture(opusFile.tag(), imageData, realMime);
+      ok = opusFile.save();
+    }
+#if defined(PIC_AUDIO_HAS_TAGLIB_SPEEX)
+    if (!ok) {
+      TagLib::Ogg::Speex::File speexFile(tlTempPath);
+      if (speexFile.isValid() && speexFile.tag()) {
+        setXiphPicture(speexFile.tag(), imageData, realMime);
+        ok = speexFile.save();
+      }
+    }
+#endif
   } else if (ext == ".m4a" || ext == ".mp4" || ext == ".alac" ||
              ext == ".m4b" || ext == ".m4r") {
     TagLib::MP4::File mp4File(tlTempPath);
     if (mp4File.isValid() && mp4File.tag()) {
-      TagLib::MP4::CoverArt::Format fmt = (mimeType == "image/png")
-                                              ? TagLib::MP4::CoverArt::PNG
-                                              : TagLib::MP4::CoverArt::JPEG;
+      TagLib::MP4::CoverArt::Format fmt = TagLib::MP4::CoverArt::JPEG;
+      if (realMime == "image/png") {
+        fmt = TagLib::MP4::CoverArt::PNG;
+      } else if (realMime == "image/gif") {
+        fmt = TagLib::MP4::CoverArt::GIF;
+      } else if (realMime == "image/bmp") {
+        fmt = TagLib::MP4::CoverArt::BMP;
+      } else if (realMime != "image/jpeg") {
+        if (outError) {
+          *outError =
+              "MP4/M4A containers require JPEG, PNG, GIF, or BMP artwork.";
+        }
+        std::error_code rmEc;
+        fs::remove(tmpFsPath, rmEc);
+        return false;
+      }
       TagLib::MP4::CoverArt art(
           fmt,
           TagLib::ByteVector(reinterpret_cast<const char *>(imageData.data()),
@@ -1581,53 +1954,197 @@ bool TagLibMetadataAdapter::writeCoverArt(const std::string &filePath,
       mp4File.tag()->setItem("covr", TagLib::MP4::Item(list));
       ok = mp4File.save();
     }
-  }
-
-  if (ok) {
-    fs::rename(tmpFsPath, srcPath, ec);
-    if (!ec) {
-      std::lock_guard<std::mutex> lock(m_cacheMutex);
-      m_folderArtCache.erase(filePath);
-      return true;
+  } else if (ext == ".dsf") {
+#if defined(PIC_AUDIO_HAS_TAGLIB_DSF)
+    TagLib::DSF::File dsfFile(tlTempPath);
+    if (dsfFile.isValid()) {
+      if (auto *id3v2 = dynamic_cast<TagLib::ID3v2::Tag *>(dsfFile.tag())) {
+        setId3v2Picture(id3v2, imageData, realMime);
+        ok = dsfFile.save();
+      }
     }
+#else
+    formatSupported = false;
+#endif
+  } else if (ext == ".dff") {
+#if defined(PIC_AUDIO_HAS_TAGLIB_DSDIFF)
+    TagLib::DSDIFF::File dffFile(tlTempPath);
+    if (dffFile.isValid() && dffFile.ID3v2Tag(true)) {
+      setId3v2Picture(dffFile.ID3v2Tag(true), imageData, realMime);
+      ok = dffFile.save();
+    }
+#else
+    formatSupported = false;
+#endif
+  } else if (ext == ".ape") {
+    TagLib::APE::File apeFile(tlTempPath);
+    if (apeFile.isValid() && apeFile.APETag(true)) {
+      setApePicture(apeFile.APETag(true), imageData, realMime);
+      ok = apeFile.save();
+    }
+  } else if (ext == ".wv") {
+    TagLib::WavPack::File wvFile(tlTempPath);
+    if (wvFile.isValid() && wvFile.APETag(true)) {
+      setApePicture(wvFile.APETag(true), imageData, realMime);
+      ok = wvFile.save();
+    }
+  } else if (ext == ".mpc" || ext == ".mp+" || ext == ".mpp") {
+#if defined(PIC_AUDIO_HAS_TAGLIB_MPC)
+    TagLib::MPC::File mpcFile(tlTempPath);
+    if (mpcFile.isValid() && mpcFile.APETag(true)) {
+      setApePicture(mpcFile.APETag(true), imageData, realMime);
+      ok = mpcFile.save();
+    }
+#else
+    formatSupported = false;
+#endif
+  } else if (ext == ".tta") {
+#if defined(PIC_AUDIO_HAS_TAGLIB_TRUEAUDIO)
+    TagLib::TrueAudio::File ttaFile(tlTempPath);
+    if (ttaFile.isValid() && ttaFile.ID3v2Tag(true)) {
+      setId3v2Picture(ttaFile.ID3v2Tag(true), imageData, realMime);
+      ok = ttaFile.save();
+    }
+#else
+    formatSupported = false;
+#endif
+  } else if (ext == ".wma" || ext == ".asf") {
+    TagLib::ASF::File asfFile(tlTempPath);
+    if (asfFile.isValid() && asfFile.tag()) {
+      TagLib::ASF::Picture pic;
+      pic.setType(TagLib::ASF::Picture::FrontCover);
+      pic.setMimeType(TagLib::String(realMime, TagLib::String::UTF8));
+      pic.setDescription("");
+      pic.setPicture(TagLib::ByteVector(
+          reinterpret_cast<const char *>(imageData.data()), imageData.size()));
+      asfFile.tag()->removeItem("WM/Picture");
+      asfFile.tag()->setAttribute("WM/Picture", TagLib::ASF::Attribute(pic));
+      ok = asfFile.save();
+    }
+  } else {
+    formatSupported = false;
   }
 
-  fs::remove(tmpFsPath, ec);
+  if (!ok) {
+    std::error_code rmEc;
+    fs::remove(tmpFsPath, rmEc);
+    if (outError) {
+      *outError = formatSupported
+                      ? ("Failed to embed artwork into '" + ext + "' file.")
+                      : ("Embedding artwork is not supported for format '" +
+                         ext + "'.");
+    }
+    return false;
+  }
+
+  if (finalizeAtomicEdit(tmpFsPath, srcPath, outError)) {
+    invalidateFolderCacheForFile(cleanPath);
+    return true;
+  }
   return false;
 }
 
-bool TagLibMetadataAdapter::removeCoverArt(const std::string &filePath) {
-  const fs::path srcPath = pathFromUtf8(filePath);
-  if (!fs::exists(srcPath))
+bool TagLibMetadataAdapter::removeCoverArt(const std::string &filePath,
+                                           std::string *outError) {
+  const std::string cleanPath = stripCueSuffix(filePath);
+  const fs::path srcPath = pathFromUtf8(cleanPath);
+  std::string tempPath;
+  fs::path tmpFsPath;
+  if (!copyForAtomicEdit(srcPath, cleanPath, tempPath, tmpFsPath, outError)) {
     return false;
-
-  std::string tempPath = filePath + ".picaudio_tmp";
-  const fs::path tmpFsPath = pathFromUtf8(tempPath);
-  std::error_code ec;
-  fs::copy_file(srcPath, tmpFsPath, fs::copy_options::overwrite_existing, ec);
-  if (ec)
-    return false;
+  }
 
   bool ok = false;
-  std::string ext = getFileExtension(filePath);
+  bool formatSupported = true;
+  const std::string ext = getFileExtension(cleanPath);
   const TagLib::FileName tlTempPath = toTagLibFileName(tempPath);
 
-  if (ext == ".mp3" || ext == ".mp2" || ext == ".mp1" || ext == ".aiff" ||
-      ext == ".aif" || ext == ".wav") {
+  if (ext == ".mp3" || ext == ".mp2" || ext == ".mp1" || ext == ".mpa") {
     TagLib::MPEG::File mpegFile(tlTempPath);
-    if (mpegFile.isValid() && mpegFile.ID3v2Tag()) {
-      auto frames = mpegFile.ID3v2Tag()->frameList("APIC");
-      for (auto *f : frames) {
-        mpegFile.ID3v2Tag()->removeFrame(f);
+    if (mpegFile.isValid()) {
+      if (mpegFile.ID3v2Tag()) {
+        clearId3v2Pictures(mpegFile.ID3v2Tag());
+        ok = mpegFile.save();
+      } else {
+        ok = true;
       }
-      ok = mpegFile.save();
+    }
+  } else if (ext == ".wav") {
+    TagLib::RIFF::WAV::File wavFile(tlTempPath);
+    if (wavFile.isValid()) {
+      if (wavFile.hasID3v2Tag()) {
+        clearId3v2Pictures(wavFile.ID3v2Tag());
+        ok = wavFile.save();
+      } else {
+        ok = true;
+      }
+    }
+  } else if (ext == ".aiff" || ext == ".aif" || ext == ".aifc") {
+    TagLib::RIFF::AIFF::File aiffFile(tlTempPath);
+    if (aiffFile.isValid()) {
+      if (aiffFile.hasID3v2Tag()) {
+        clearId3v2Pictures(
+            dynamic_cast<TagLib::ID3v2::Tag *>(aiffFile.tag()));
+        ok = aiffFile.save();
+      } else {
+        ok = true;
+      }
     }
   } else if (ext == ".flac") {
     TagLib::FLAC::File flacFile(tlTempPath);
     if (flacFile.isValid()) {
       flacFile.removePictures();
+      if (flacFile.xiphComment()) {
+        flacFile.xiphComment()->removeAllPictures();
+        clearRawXiphPictureFields(flacFile.xiphComment());
+      }
+      if (flacFile.ID3v2Tag()) {
+        clearId3v2Pictures(flacFile.ID3v2Tag());
+      }
       ok = flacFile.save();
     }
+  } else if (ext == ".ogg" || ext == ".oga") {
+    TagLib::Ogg::Vorbis::File vorbisFile(tlTempPath);
+    if (vorbisFile.isValid() && vorbisFile.tag()) {
+      vorbisFile.tag()->removeAllPictures();
+      clearRawXiphPictureFields(vorbisFile.tag());
+      ok = vorbisFile.save();
+    }
+#if defined(PIC_AUDIO_HAS_TAGLIB_OGGFLAC)
+    if (!ok) {
+      TagLib::Ogg::FLAC::File oggFlacFile(tlTempPath);
+      if (oggFlacFile.isValid() && oggFlacFile.tag()) {
+        oggFlacFile.tag()->removeAllPictures();
+        clearRawXiphPictureFields(oggFlacFile.tag());
+        ok = oggFlacFile.save();
+      }
+    }
+#endif
+    if (!ok) {
+      TagLib::Ogg::Opus::File opusFile(tlTempPath);
+      if (opusFile.isValid() && opusFile.tag()) {
+        opusFile.tag()->removeAllPictures();
+        clearRawXiphPictureFields(opusFile.tag());
+        ok = opusFile.save();
+      }
+    }
+  } else if (ext == ".opus" || ext == ".spx") {
+    TagLib::Ogg::Opus::File opusFile(tlTempPath);
+    if (opusFile.isValid() && opusFile.tag()) {
+      opusFile.tag()->removeAllPictures();
+      clearRawXiphPictureFields(opusFile.tag());
+      ok = opusFile.save();
+    }
+#if defined(PIC_AUDIO_HAS_TAGLIB_SPEEX)
+    if (!ok) {
+      TagLib::Ogg::Speex::File speexFile(tlTempPath);
+      if (speexFile.isValid() && speexFile.tag()) {
+        speexFile.tag()->removeAllPictures();
+        clearRawXiphPictureFields(speexFile.tag());
+        ok = speexFile.save();
+      }
+    }
+#endif
   } else if (ext == ".m4a" || ext == ".mp4" || ext == ".alac" ||
              ext == ".m4b" || ext == ".m4r") {
     TagLib::MP4::File mp4File(tlTempPath);
@@ -1635,18 +2152,111 @@ bool TagLibMetadataAdapter::removeCoverArt(const std::string &filePath) {
       mp4File.tag()->removeItem("covr");
       ok = mp4File.save();
     }
-  }
-
-  if (ok) {
-    fs::rename(tmpFsPath, srcPath, ec);
-    if (!ec) {
-      std::lock_guard<std::mutex> lock(m_cacheMutex);
-      m_folderArtCache.erase(filePath);
-      return true;
+  } else if (ext == ".dsf") {
+#if defined(PIC_AUDIO_HAS_TAGLIB_DSF)
+    TagLib::DSF::File dsfFile(tlTempPath);
+    if (dsfFile.isValid()) {
+      if (auto *id3v2 = dynamic_cast<TagLib::ID3v2::Tag *>(dsfFile.tag())) {
+        clearId3v2Pictures(id3v2);
+        ok = dsfFile.save();
+      } else {
+        ok = true;
+      }
     }
+#else
+    formatSupported = false;
+#endif
+  } else if (ext == ".dff") {
+#if defined(PIC_AUDIO_HAS_TAGLIB_DSDIFF)
+    TagLib::DSDIFF::File dffFile(tlTempPath);
+    if (dffFile.isValid()) {
+      if (dffFile.hasID3v2Tag()) {
+        clearId3v2Pictures(dffFile.ID3v2Tag(false));
+        ok = dffFile.save();
+      } else {
+        ok = true;
+      }
+    }
+#else
+    formatSupported = false;
+#endif
+  } else if (ext == ".ape") {
+    TagLib::APE::File apeFile(tlTempPath);
+    if (apeFile.isValid()) {
+      if (apeFile.APETag()) {
+        apeFile.APETag()->removeItem("Cover Art (Front)");
+        apeFile.APETag()->removeItem("Cover Art");
+        ok = apeFile.save();
+      } else {
+        ok = true;
+      }
+    }
+  } else if (ext == ".wv") {
+    TagLib::WavPack::File wvFile(tlTempPath);
+    if (wvFile.isValid()) {
+      if (wvFile.APETag()) {
+        wvFile.APETag()->removeItem("Cover Art (Front)");
+        wvFile.APETag()->removeItem("Cover Art");
+        ok = wvFile.save();
+      } else {
+        ok = true;
+      }
+    }
+  } else if (ext == ".mpc" || ext == ".mp+" || ext == ".mpp") {
+#if defined(PIC_AUDIO_HAS_TAGLIB_MPC)
+    TagLib::MPC::File mpcFile(tlTempPath);
+    if (mpcFile.isValid()) {
+      if (mpcFile.APETag()) {
+        mpcFile.APETag()->removeItem("Cover Art (Front)");
+        mpcFile.APETag()->removeItem("Cover Art");
+        ok = mpcFile.save();
+      } else {
+        ok = true;
+      }
+    }
+#else
+    formatSupported = false;
+#endif
+  } else if (ext == ".tta") {
+#if defined(PIC_AUDIO_HAS_TAGLIB_TRUEAUDIO)
+    TagLib::TrueAudio::File ttaFile(tlTempPath);
+    if (ttaFile.isValid()) {
+      if (ttaFile.ID3v2Tag()) {
+        clearId3v2Pictures(ttaFile.ID3v2Tag());
+        ok = ttaFile.save();
+      } else {
+        ok = true;
+      }
+    }
+#else
+    formatSupported = false;
+#endif
+  } else if (ext == ".wma" || ext == ".asf") {
+    TagLib::ASF::File asfFile(tlTempPath);
+    if (asfFile.isValid() && asfFile.tag()) {
+      asfFile.tag()->removeItem("WM/Picture");
+      ok = asfFile.save();
+    }
+  } else {
+    formatSupported = false;
   }
 
-  fs::remove(tmpFsPath, ec);
+  if (!ok) {
+    std::error_code rmEc;
+    fs::remove(tmpFsPath, rmEc);
+    if (outError) {
+      *outError = formatSupported
+                      ? ("Failed to remove artwork from '" + ext + "' file.")
+                      : ("Removing artwork is not supported for format '" +
+                         ext + "'.");
+    }
+    return false;
+  }
+
+  if (finalizeAtomicEdit(tmpFsPath, srcPath, outError)) {
+    invalidateFolderCacheForFile(cleanPath);
+    return true;
+  }
   return false;
 }
 
