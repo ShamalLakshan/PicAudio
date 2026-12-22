@@ -371,6 +371,15 @@ int main(int argc, char *argv[]) {
         Qt::QueuedConnection);
     return true;
   });
+  pluginManager.setOpenLocalPathCallback([&app](const QString &filePath) {
+    QMetaObject::invokeMethod(
+        &app,
+        [filePath]() {
+          QDesktopServices::openUrl(QUrl::fromLocalFile(filePath));
+        },
+        Qt::QueuedConnection);
+    return true;
+  });
   pluginManager.initialize(
       {appDataDir + "/plugins",
        QCoreApplication::applicationDirPath() + "/plugins",

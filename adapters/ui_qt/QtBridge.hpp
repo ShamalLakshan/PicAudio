@@ -1254,6 +1254,17 @@ public:
   getPluginSettings(const QString &pluginId) const;
   Q_INVOKABLE bool setPluginSetting(const QString &pluginId, const QString &key,
                                     const QString &value);
+  [[nodiscard]] Q_INVOKABLE QVariantList
+  renderPluginPanel(const QString &pluginId, const QString &panelId) const;
+  [[nodiscard]] Q_INVOKABLE int
+  getPluginPanelRefreshMs(const QString &pluginId,
+                          const QString &panelId) const;
+  Q_INVOKABLE void dispatchPluginPanelEvent(const QString &pluginId,
+                                            const QString &panelId,
+                                            int eventType,
+                                            const QString &controlId = {},
+                                            int intValue = 0,
+                                            const QString &strValue = {});
 
   // Equalizer & DSP Management
   [[nodiscard]] bool isEqEnabled() const;
@@ -1367,6 +1378,7 @@ signals:
   void visualizerStyleChanged();
   void toastRequested(const QString &message, const QString &type);
   void pluginsChanged();
+  void pluginPanelUpdated(const QString &pluginId, const QString &panelId);
   void eqEnabledChanged();
   void eqPreampDbChanged();
   void eqBandGainsChanged();
@@ -1393,6 +1405,7 @@ private:
   void updatePlaybackState(const core::Track &track);
   void loadLyricsForTrack(const QString &filePath);
   void parseLrcContent(const QString &content);
+  void syncPluginPanelsToLayout();
   void updateActiveLyricIndex();
   void refreshLibraryStats();
   void syncQueueModel();

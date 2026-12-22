@@ -749,8 +749,8 @@ Dialog {
                                         spacing: 1
 
                                         Text {
-                                            text: assignedItem.modelData.name
-                                            color: Theme.textPrimary
+                                            text: assignedItem.modelData.name + (assignedItem.modelData.available === false ? qsTr(" (Plugin unavailable)") : "")
+                                            color: assignedItem.modelData.available === false ? Theme.textMuted : Theme.textPrimary
                                             font.pixelSize: Theme.fontSizeSmall
                                             font.weight: Font.DemiBold
                                             elide: Text.ElideRight
@@ -934,9 +934,10 @@ Dialog {
                                     Text {
                                         Layout.fillWidth: true
                                         text: {
-                                            if (availItem.isAlreadyHere) return qsTr("Currently here");
-                                            if (availItem.isAssignedElsewhere) return qsTr("In %1").arg(availItem.modelData.currentZoneName || availItem.modelData.currentZoneId);
-                                            return qsTr("Unused");
+                                            var suffix = availItem.modelData.isPluginElement ? qsTr(" · Plugin") : "";
+                                            if (availItem.isAlreadyHere) return qsTr("Currently here") + suffix;
+                                            if (availItem.isAssignedElsewhere) return qsTr("In %1").arg(availItem.modelData.currentZoneName || availItem.modelData.currentZoneId) + suffix;
+                                            return qsTr("Unused") + suffix;
                                         }
                                         color: availItem.isAlreadyHere ? Theme.accent : Theme.textSecondary
                                         font.pixelSize: Math.max(8, Math.round(9 * Theme.uiScale))

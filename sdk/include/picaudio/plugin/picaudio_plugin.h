@@ -29,7 +29,7 @@ extern "C" {
 #endif
 
 #define PICAUDIO_PLUGIN_API_VERSION_MAJOR 2
-#define PICAUDIO_PLUGIN_API_VERSION_MINOR 1
+#define PICAUDIO_PLUGIN_API_VERSION_MINOR 2
 #define PICAUDIO_PLUGIN_API_VERSION_PATCH 0
 
 #define PICAUDIO_PLUGIN_API_VERSION                                            \
@@ -54,7 +54,8 @@ enum PicAudioCapabilityFlag {
   PICAUDIO_CAP_THEME = 1u << 7,           /**< Dynamic color token overrides. */
   PICAUDIO_CAP_UI = 1u << 8,              /**< Popup window & custom actions. */
   PICAUDIO_CAP_CODEC = 1u << 9,           /**< Audio decoder / metadata codec. */
-  PICAUDIO_CAP_SETTINGS = 1u << 10        /**< Declarative host-rendered settings. */
+  PICAUDIO_CAP_SETTINGS = 1u << 10,       /**< Declarative host-rendered settings. */
+  PICAUDIO_CAP_PANEL = 1u << 11           /**< Host-rendered dockable UI panels. */
 };
 
 /** @brief Repeat modes reported/accepted by host playback mode calls. */
@@ -338,6 +339,21 @@ typedef struct PicAudioHostApi {
 
   /** @brief Set mute state (non-zero to mute). */
   void (*set_muted)(void *host_context, uint8_t muted);
+
+  /* --- Added in API v2.2 (check struct_size before calling) --- */
+
+  /**
+   * @brief Notify the host that a dockable panel should be re-rendered.
+   * Thread-safe; queued onto the UI thread. Pass NULL panel_id to refresh all.
+   */
+  void (*notify_panel_updated)(void *host_context, const char *panel_id);
+
+  /**
+   * @brief Open an existing local image or document file with the OS default
+   * application (e.g. album scan image or PDF booklet).
+   * @return Non-zero if the host accepted the request.
+   */
+  int (*open_local_path)(void *host_context, const char *utf8_path);
 } PicAudioHostApi;
 
 /* --- Capability Function-Pointer Vtables --- */
@@ -510,6 +526,111 @@ typedef struct PicAudioSettingsVtable {
   void (*on_setting_changed)(PicAudioPluginHandle plugin, const char *key,
                              const char *value);
 } PicAudioSettingsVtable;
+
+/* --- Declarative Dockable Panels (API v2.2, PICAUDIO_CAP_PANEL) --- */
+
+/** @brief Node types supported by host-rendered dockable plugin panels. */
+typedef uint32_t PicAudioPanelNodeType;
+
+enum PicAudioPanelNodeTypeValue {
+  PICAUDIO_PANEL_NODE_TEXT = 0u,      /**< Plain, bold, or muted text label. */
+  PICAUDIO_PANEL_NODE_IMAGE = 1u,     /**< Local path or picaudio://current_artwork. */
+  PICAUDIO_PANEL_NODE_BUTTON = 2u,    /**< Clickable themed button. */
+  PICAUDIO_PANEL_NODE_TABS = 3u,      /**< Comma-separated tab bar in label. */
+  PICAUDIO_PANEL_NODE_PROGRESS = 4u,  /**< Horizontal bar for float_value [0..1]. */
+  PICAUDIO_PANEL_NODE_SEPARATOR = 5u, /**< Thin themed divider line. */
+  PICAUDIO_PANEL_NODE_SPACER = 6u,    /**< Flexible layout spacer. */
+  PICAUDIO_PANEL_NODE_ROW = 7u,       /**< Horizontal child container. */
+  PICAUDIO_PANEL_NODE_COLUMN = 8u,    /**< Vertical child container. */
+  PICAUDIO_PANEL_NODE_LIST_ITEM = 9u  /**< Clickable row with label and value. */
+};
+
+/** @brief Style and behavior flags for PicAudioPanelNode. */
+typedef uint32_t PicAudioPanelNodeFlags;
+
+enum PicAudioPanelNodeFlagValue {
+  PICAUDIO_PANEL_FLAG_NONE = 0u,
+  PICAUDIO_PANEL_FLAG_FILL = 1u << 0,      /**< Expand to fill available space. */
+  PICAUDIO_PANEL_FLAG_WRAP = 1u << 1,      /**< Word-wrap text content. */
+  PICAUDIO_PANEL_FLAG_CENTER = 1u << 2,    /**< Center-align text. */
+  PICAUDIO_PANEL_FLAG_MUTED = 1u << 3,     /**< Use secondary/muted text color. */
+  PICAUDIO_PANEL_FLAG_BOLD = 1u << 4,      /**< Render text bold. */
+  PICAUDIO_PANEL_FLAG_PRIMARY = 1u << 5,   /**< Accent styling for buttons. */
+  PICAUDIO_PANEL_FLAG_DISABLED = 1u << 6,  /**< Non-interactive disabled state. */
+  PICAUDIO_PANEL_FLAG_ACTIVE = 1u << 7,    /**< Selected/highlighted state. */
+  PICAUDIO_PANEL_FLAG_CLICKABLE = 1u << 8  /**< Emit CLICK event when tapped. */
+};
+
+/** @brief Event types dispatched from the host to a plugin panel. */
+typedef uint32_t PicAudioPanelEventType;
+
+enum PicAudioPanelEventTypeValue {
+  PICAUDIO_PANEL_EVENT_CLICK = 0u,
+  PICAUDIO_PANEL_EVENT_TAB_CHANGED = 1u, /**< int_value holds active tab index. */
+  PICAUDIO_PANEL_EVENT_TIMER = 2u,       /**< Periodic tick while panel is visible. */
+  PICAUDIO_PANEL_EVENT_SHOWN = 3u,       /**< Panel became visible. */
+  PICAUDIO_PANEL_EVENT_HIDDEN = 4u       /**< Panel hidden or unloaded. */
+};
+
+/** @brief Metadata describing a dockable panel exported by a plugin. */
+typedef struct PicAudioPanelDescriptor {
+  uint32_t struct_size;
+  const char *id;              /**< Unique panel id within the plugin. */
+  const char *title;           /**< Display title in Workspace Layout & tabs. */
+  const char *description;     /**< Short description in widget catalog. */
+  const char *default_zone_id; /**< Suggested zone id (e.g. "rightSidebar"). */
+  uint32_t preferred_refresh_ms; /**< 0 for event-driven; clamped >= 250ms. */
+} PicAudioPanelDescriptor;
+
+/**
+ * @brief Flat POD UI node returned by render_panel().
+ *
+ * Hierarchy is expressed with parent_index (-1 for top-level, otherwise the
+ * index of a preceding ROW or COLUMN node). All string pointers must remain
+ * valid until render_panel() returns; the host copies them immediately.
+ */
+typedef struct PicAudioPanelNode {
+  uint32_t struct_size;
+  PicAudioPanelNodeType type;
+  int32_t parent_index;
+  uint32_t flags;
+  const char *id;
+  const char *label;
+  const char *value;
+  const char *tooltip;
+  int32_t int_value;
+  float float_value;
+} PicAudioPanelNode;
+
+/** @brief User interaction, visibility, or timer event for a dockable panel. */
+typedef struct PicAudioPanelEvent {
+  uint32_t struct_size;
+  PicAudioPanelEventType type;
+  const char *panel_id;
+  const char *control_id;
+  int32_t int_value;
+  const char *str_value;
+} PicAudioPanelEvent;
+
+/** @brief Host-rendered dockable panel interface (PICAUDIO_CAP_PANEL). */
+typedef struct PicAudioPanelVtable {
+  uint32_t struct_size;
+  /**
+   * @brief Query dockable panels exported by this plugin.
+   * If out_panels is NULL or max_panels is 0, return total panel count.
+   */
+  size_t (*get_panels)(PicAudioPluginHandle plugin,
+                       PicAudioPanelDescriptor *out_panels, size_t max_panels);
+  /**
+   * @brief Populate flat UI nodes for panel_id.
+   * If out_nodes is NULL or max_nodes is 0, return required node count.
+   */
+  size_t (*render_panel)(PicAudioPluginHandle plugin, const char *panel_id,
+                         PicAudioPanelNode *out_nodes, size_t max_nodes);
+  /** @brief Handle click, tab switch, visibility, or timer events. */
+  void (*on_panel_event)(PicAudioPluginHandle plugin,
+                         const PicAudioPanelEvent *event);
+} PicAudioPanelVtable;
 
 /** @brief Root descriptor returned by picaudio_plugin_entry(). */
 typedef struct PicAudioPluginDescriptor {

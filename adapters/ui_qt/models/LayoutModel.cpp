@@ -434,7 +434,13 @@ QVariantList LayoutModel::getElementsForZone(const QString &zoneId) const {
     QVariantMap map;
     map["elementId"] = el.elementId;
     map["name"] = el.name;
-    map["description"] = elementDescription(el.elementId);
+    map["description"] = el.description.isEmpty()
+                             ? elementDescription(el.elementId)
+                             : el.description;
+    map["isPluginElement"] = el.isPluginElement;
+    map["pluginId"] = el.pluginId;
+    map["panelId"] = el.panelId;
+    map["available"] = isElementAvailable(el.elementId);
     map["isStacked"] = el.isStacked;
     map["stackMode"] = el.stackMode;
     map["activeStackIndex"] = el.activeStackIndex;
@@ -451,8 +457,14 @@ QVariantList LayoutModel::getAllAvailableElements() const {
     QVariantMap map;
     map["elementId"] = el.elementId;
     map["name"] = el.name;
-    map["description"] = elementDescription(el.elementId);
+    map["description"] = el.description.isEmpty()
+                             ? elementDescription(el.elementId)
+                             : el.description;
     map["defaultZoneId"] = el.defaultZoneId;
+    map["isPluginElement"] = el.isPluginElement;
+    map["pluginId"] = el.pluginId;
+    map["panelId"] = el.panelId;
+    map["available"] = true;
 
     // Determine current assigned zone
     QString currentZone = "";
@@ -473,6 +485,65 @@ QVariantList LayoutModel::getAllAvailableElements() const {
     list.append(map);
   }
   return list;
+}
+
+bool LayoutModel::isElementAvailable(const QString &elementId) const {
+  if (!elementId.startsWith(QLatin1String("plugin:"))) {
+    return true;
+  }
+  return m_allElements.contains(elementId);
+}
+
+void LayoutModel::syncPluginElements(
+    const QVariantList &pluginPanelDescriptors) {
+  // Remove previous dynamic plugin entries from the available catalog only
+  // (keep any user-placed zone slots intact so re-enabling restores them).
+  for (auto it = m_allElements.begin(); it != m_allElements.end();) {
+    if (it.value().isPluginElement) {
+      it = m_allElements.erase(it);
+    } else {
+      ++it;
+    }
+  }
+
+  for (const auto &entry : pluginPanelDescriptors) {
+    const QVariantMap map = entry.toMap();
+    const QString elementId = map.value(QStringLiteral("elementId")).toString();
+    const QString pluginId = map.value(QStringLiteral("pluginId")).toString();
+    const QString panelId = map.value(QStringLiteral("panelId")).toString();
+    const QString title = map.value(QStringLiteral("title")).toString();
+    if (elementId.isEmpty() || pluginId.isEmpty() || panelId.isEmpty() ||
+        title.isEmpty()) {
+      continue;
+    }
+
+    LayoutElement el;
+    el.elementId = elementId;
+    el.name = title;
+    el.description = map.value(QStringLiteral("description")).toString();
+    el.defaultZoneId =
+        map.value(QStringLiteral("defaultZoneId"), QStringLiteral("rightSidebar"))
+            .toString();
+    el.pluginId = pluginId;
+    el.panelId = panelId;
+    el.isPluginElement = true;
+    m_allElements.insert(elementId, el);
+
+    // Refresh metadata on any already-docked placeholder slot.
+    for (auto &zone : m_zones) {
+      for (auto &zel : zone.elements) {
+        if (zel.elementId == elementId) {
+          zel.name = el.name;
+          zel.description = el.description;
+          zel.pluginId = el.pluginId;
+          zel.panelId = el.panelId;
+          zel.isPluginElement = true;
+        }
+      }
+    }
+  }
+
+  emit layoutChanged();
 }
 
 bool LayoutModel::hasElement(const QString &zoneId,
@@ -675,6 +746,12 @@ void LayoutModel::saveLayoutProfile(const QString &profileName) {
     for (const auto &el : z.elements) {
       QJsonObject obj;
       obj["elementId"] = el.elementId;
+      if (el.isPluginElement || el.elementId.startsWith(QLatin1String("plugin:"))) {
+        obj["isPluginElement"] = true;
+        obj["name"] = el.name;
+        obj["pluginId"] = el.pluginId;
+        obj["panelId"] = el.panelId;
+      }
       obj["isStacked"] = el.isStacked;
       obj["stackMode"] = el.stackMode;
       obj["activeStackIndex"] = el.activeStackIndex;
@@ -723,7 +800,11 @@ bool LayoutModel::loadLayoutProfile(const QString &profileName) {
             el = m_allElements[elId];
           } else {
             el.elementId = elId;
-            el.name = elId;
+            el.name = obj.value("name").toString(elId);
+            el.isPluginElement = obj.value("isPluginElement").toBool(
+                elId.startsWith(QLatin1String("plugin:")));
+            el.pluginId = obj.value("pluginId").toString();
+            el.panelId = obj.value("panelId").toString();
           }
           el.isStacked = obj["isStacked"].toBool();
           el.stackMode = obj["stackMode"].toString("sub_tabs");

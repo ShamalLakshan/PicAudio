@@ -263,6 +263,7 @@ qt_add_qml_module(ui_adapter
         ui_qt/qml/components/DockZoneHost.qml
         ui_qt/qml/components/FloatingWindow.qml
         ui_qt/qml/components/JumpBar.qml
+        ui_qt/qml/components/PluginPanelView.qml
         ui_qt/qml/components/WidgetRenderer.qml
         ui_qt/qml/dialogs/ArrangePanelsDialog.qml
         ui_qt/qml/dialogs/ViewConfigDialog.qml

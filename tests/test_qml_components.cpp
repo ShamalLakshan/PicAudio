@@ -168,6 +168,7 @@ TEST_F(QmlComponentValidationTest, ViewsAndComponentsInstantiateWithoutError) {
       "components/FloatingWindow.qml",
       "components/JumpBar.qml",
       "components/MovableHeaderArea.qml",
+      "components/PluginPanelView.qml",
       "components/ResizeGrip.qml",
       "components/StyledCheckBox.qml",
       "components/StyledComboBox.qml",

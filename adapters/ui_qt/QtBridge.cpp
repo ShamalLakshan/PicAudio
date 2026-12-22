@@ -6546,8 +6546,83 @@ void QtBridge::setPluginManager(adapters::PluginManager *manager) {
   m_pluginManager = manager;
   if (m_pluginManager) {
     connect(m_pluginManager, &adapters::PluginManager::pluginsChanged, this,
-            &QtBridge::pluginsChanged, Qt::QueuedConnection);
+            [this]() {
+              syncPluginPanelsToLayout();
+              emit pluginsChanged();
+            },
+            Qt::QueuedConnection);
+    connect(m_pluginManager, &adapters::PluginManager::pluginPanelUpdated, this,
+            &QtBridge::pluginPanelUpdated, Qt::QueuedConnection);
+    syncPluginPanelsToLayout();
   }
+}
+
+void QtBridge::syncPluginPanelsToLayout() {
+  if (!m_layoutModel) {
+    return;
+  }
+  QVariantList list;
+  if (m_pluginManager) {
+    const auto panels = m_pluginManager->getAllPluginPanels();
+    for (const auto &p : panels) {
+      QVariantMap m;
+      m[QStringLiteral("elementId")] = p.elementId;
+      m[QStringLiteral("pluginId")] = p.pluginId;
+      m[QStringLiteral("panelId")] = p.panelId;
+      m[QStringLiteral("title")] = p.title;
+      m[QStringLiteral("description")] = p.description;
+      m[QStringLiteral("defaultZoneId")] = p.defaultZoneId;
+      m[QStringLiteral("preferredRefreshMs")] =
+          static_cast<int>(p.preferredRefreshMs);
+      list.append(m);
+    }
+  }
+  m_layoutModel->syncPluginElements(list);
+}
+
+QVariantList QtBridge::renderPluginPanel(const QString &pluginId,
+                                         const QString &panelId) const {
+  QVariantList out;
+  if (!m_pluginManager) {
+    return out;
+  }
+  const auto nodes = m_pluginManager->renderPluginPanel(pluginId, panelId);
+  out.reserve(nodes.size());
+  for (const auto &n : nodes) {
+    QVariantMap m;
+    m[QStringLiteral("type")] = static_cast<int>(n.type);
+    m[QStringLiteral("parentIndex")] = static_cast<int>(n.parentIndex);
+    m[QStringLiteral("flags")] = static_cast<uint>(n.flags);
+    m[QStringLiteral("id")] = n.id;
+    m[QStringLiteral("label")] = n.label;
+    m[QStringLiteral("value")] = n.value;
+    m[QStringLiteral("tooltip")] = n.tooltip;
+    m[QStringLiteral("intValue")] = static_cast<int>(n.intValue);
+    m[QStringLiteral("floatValue")] = static_cast<double>(n.floatValue);
+    out.append(m);
+  }
+  return out;
+}
+
+int QtBridge::getPluginPanelRefreshMs(const QString &pluginId,
+                                      const QString &panelId) const {
+  if (!m_pluginManager) {
+    return 0;
+  }
+  return static_cast<int>(
+      m_pluginManager->getPluginPanelRefreshMs(pluginId, panelId));
+}
+
+void QtBridge::dispatchPluginPanelEvent(const QString &pluginId,
+                                        const QString &panelId, int eventType,
+                                        const QString &controlId, int intValue,
+                                        const QString &strValue) {
+  if (!m_pluginManager) {
+    return;
+  }
+  m_pluginManager->dispatchPluginPanelEvent(
+      pluginId, panelId, static_cast<PicAudioPanelEventType>(eventType),
+      controlId, intValue, strValue);
 }
 
 QVariantList QtBridge::getDiscoveredPlugins() const {

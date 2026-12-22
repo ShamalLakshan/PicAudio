@@ -14,7 +14,11 @@
 struct LayoutElement {
   QString elementId;
   QString name;
+  QString description;
   QString defaultZoneId;
+  QString pluginId;
+  QString panelId;
+  bool isPluginElement{false};
   bool isStacked{false};
   QString stackMode{"sub_tabs"}; // "sub_tabs" | "header_cycle"
   int activeStackIndex{0};
@@ -122,6 +126,9 @@ public:
   Q_INVOKABLE QVariantList getAllAvailableElements() const;
   Q_INVOKABLE bool hasElement(const QString &zoneId,
                               const QString &elementId) const;
+  Q_INVOKABLE bool isElementAvailable(const QString &elementId) const;
+
+  void syncPluginElements(const QVariantList &pluginPanelDescriptors);
 
   Q_INVOKABLE void assignElement(const QString &elementId,
                                  const QString &zoneId, int index = -1,

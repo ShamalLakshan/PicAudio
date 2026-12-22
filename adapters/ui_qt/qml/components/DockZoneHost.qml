@@ -248,6 +248,9 @@ Rectangle {
                 Layout.fillHeight: true
                 elementId: zoneHost.stackedElements[zoneHost.activeStackIndex] ? zoneHost.stackedElements[zoneHost.activeStackIndex].elementId : ""
                 elementName: zoneHost.stackedElements[zoneHost.activeStackIndex] ? zoneHost.stackedElements[zoneHost.activeStackIndex].name : ""
+                isPluginElement: zoneHost.stackedElements[zoneHost.activeStackIndex] ? !!zoneHost.stackedElements[zoneHost.activeStackIndex].isPluginElement : false
+                pluginId: zoneHost.stackedElements[zoneHost.activeStackIndex] ? (zoneHost.stackedElements[zoneHost.activeStackIndex].pluginId || "") : ""
+                panelId: zoneHost.stackedElements[zoneHost.activeStackIndex] ? (zoneHost.stackedElements[zoneHost.activeStackIndex].panelId || "") : ""
                 zoneId: zoneHost.zoneId
                 isHorizontalZone: zoneHost.orientation === Qt.Horizontal
                 panelCallbacks: zoneHost.panelCallbacks
@@ -274,6 +277,9 @@ Rectangle {
                     anchors.fill: parent
                     elementId: modelData.elementId
                     elementName: modelData.name
+                    isPluginElement: !!modelData.isPluginElement
+                    pluginId: modelData.pluginId || ""
+                    panelId: modelData.panelId || ""
                     zoneId: zoneHost.zoneId
                     isHorizontalZone: true
                     panelCallbacks: zoneHost.panelCallbacks
@@ -318,6 +324,9 @@ Rectangle {
                     anchors.fill: parent
                     elementId: modelData.elementId
                     elementName: modelData.name
+                    isPluginElement: !!modelData.isPluginElement
+                    pluginId: modelData.pluginId || ""
+                    panelId: modelData.panelId || ""
                     zoneId: zoneHost.zoneId
                     isHorizontalZone: false
                     panelCallbacks: zoneHost.panelCallbacks

@@ -48,6 +48,34 @@ struct PluginSettingSchemaField {
 };
 
 /**
+ * @brief Descriptor for a dockable panel exported by a plugin (API v2.2).
+ */
+struct PluginPanelDescriptor {
+  QString pluginId;
+  QString panelId;
+  QString elementId; // "plugin:<pluginId>:<panelId>"
+  QString title;
+  QString description;
+  QString defaultZoneId;
+  uint32_t preferredRefreshMs{0};
+};
+
+/**
+ * @brief Owned snapshot of a flat declarative panel UI node.
+ */
+struct PluginPanelNode {
+  PicAudioPanelNodeType type{PICAUDIO_PANEL_NODE_TEXT};
+  int32_t parentIndex{-1};
+  uint32_t flags{0};
+  QString id;
+  QString label;
+  QString value;
+  QString tooltip;
+  int32_t intValue{0};
+  float floatValue{0.0f};
+};
+
+/**
  * @brief Descriptor for plugin metadata parsed from plugin.json and descriptor.
  */
 struct PluginInfo {
@@ -66,6 +94,7 @@ struct PluginInfo {
   QString configDirectory;
   QString libraryPath;
   QVector<PluginCustomAction> customActions;
+  QVector<PluginPanelDescriptor> panels;
   bool hasSettings{false};
   bool hasWindow{false};
   bool windowVisible{false};
@@ -170,6 +199,7 @@ public:
   void setToastCallback(
       std::function<void(const QString &, const QString &)> cb);
   void setOpenUrlCallback(std::function<bool(const QString &)> cb);
+  void setOpenLocalPathCallback(std::function<bool(const QString &)> cb);
 
   // --- Declarative Plugin Settings (PICAUDIO_CAP_SETTINGS) ---
 
@@ -215,8 +245,21 @@ public:
   bool hidePluginWindow(const QString &pluginId);
   [[nodiscard]] bool isPluginWindowVisible(const QString &pluginId) const;
 
+  // --- Declarative Dockable Panels (PICAUDIO_CAP_PANEL, API v2.2) ---
+
+  [[nodiscard]] QVector<PluginPanelDescriptor> getAllPluginPanels() const;
+  [[nodiscard]] QVector<PluginPanelNode>
+  renderPluginPanel(const QString &pluginId, const QString &panelId) const;
+  [[nodiscard]] uint32_t getPluginPanelRefreshMs(const QString &pluginId,
+                                                 const QString &panelId) const;
+  void dispatchPluginPanelEvent(const QString &pluginId, const QString &panelId,
+                                PicAudioPanelEventType type,
+                                const QString &controlId = {}, int intValue = 0,
+                                const QString &strValue = {});
+
 signals:
   void pluginsChanged();
+  void pluginPanelUpdated(const QString &pluginId, const QString &panelId);
 
 private:
   struct HostContext {
@@ -247,6 +290,7 @@ private:
     const PicAudioUiVtable *uiVtable{nullptr};
     const PicAudioCodecVtable *codecVtable{nullptr};
     const PicAudioSettingsVtable *settingsVtable{nullptr};
+    const PicAudioPanelVtable *panelVtable{nullptr};
     QString registeredDspId;
     QString registeredCodecId;
   };
@@ -254,6 +298,7 @@ private:
   void buildHostApi(LoadedPluginRecord &record);
   void queryCapabilityInterfaces(LoadedPluginRecord &record);
   void refreshPluginUiMetadata(LoadedPluginRecord &record);
+  void refreshPluginPanelsMetadata(LoadedPluginRecord &record);
   void rebuildMergedThemeOverrides();
   void setPluginThemeOverridesInternal(const QString &pluginId,
                                        const QMap<QString, QString> &overrides);
@@ -312,6 +357,10 @@ private:
   static void hostSetRepeatMode(void *ctx, uint32_t mode);
   static void hostSetShuffleMode(void *ctx, uint32_t mode);
   static void hostSetMuted(void *ctx, uint8_t muted);
+  static void hostNotifyPanelUpdated(void *ctx, const char *panelId);
+  static int hostOpenLocalPath(void *ctx, const char *utf8Path);
+
+  [[nodiscard]] static bool isAllowedLocalPathExtension(const QString &path);
 
   mutable std::recursive_mutex m_mutex;
   QString m_appDataDir;
@@ -326,6 +375,7 @@ private:
   std::function<void(int)> m_navigateCallback;
   std::function<void(const QString &, const QString &)> m_toastCallback;
   std::function<bool(const QString &)> m_openUrlCallback;
+  std::function<bool(const QString &)> m_openLocalPathCallback;
 };
 
 } // namespace adapters

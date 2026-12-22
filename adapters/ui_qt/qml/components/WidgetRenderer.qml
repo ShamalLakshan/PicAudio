@@ -13,6 +13,9 @@ Item {
     property string elementName: ""
     property string zoneId: ""
     property bool isHorizontalZone: false
+    property bool isPluginElement: false
+    property string pluginId: ""
+    property string panelId: ""
     property var panelCallbacks: null
 
     readonly property color accentColor: Theme.accent
@@ -24,6 +27,7 @@ Item {
         anchors.fill: parent
         sourceComponent: {
             var id = widgetRoot.elementId;
+            if (widgetRoot.isPluginElement || id.indexOf("plugin:") === 0) return pluginPanelComp;
             if (id === "navigator") return navigatorComp;
             if (id === "library_explorer") return libraryExplorerComp;
             if (id === "thumbnail_browser") return thumbnailBrowserComp;
@@ -857,6 +861,24 @@ Item {
         id: statusBarComp
         StatusBar {
             anchors.fill: parent
+        }
+    }
+
+    Component {
+        id: pluginPanelComp
+        PluginPanelView {
+            anchors.fill: parent
+            pluginId: {
+                if (widgetRoot.pluginId && widgetRoot.pluginId.length > 0) return widgetRoot.pluginId;
+                var parts = widgetRoot.elementId.split(":");
+                return parts.length >= 3 ? parts[1] : "";
+            }
+            panelId: {
+                if (widgetRoot.panelId && widgetRoot.panelId.length > 0) return widgetRoot.panelId;
+                var parts = widgetRoot.elementId.split(":");
+                return parts.length >= 3 ? parts.slice(2).join(":") : "";
+            }
+            panelTitle: widgetRoot.elementName
         }
     }
 

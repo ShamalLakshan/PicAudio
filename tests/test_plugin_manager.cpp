@@ -6,6 +6,7 @@
 #include <gtest/gtest.h>
 
 #include "audio/BitPerfectAudioAdapter.hpp"
+#include "models/LayoutModel.hpp"
 #include "plugin/PluginManager.hpp"
 #include "theming/ThemeLoader.hpp"
 #include <picaudio/plugin/picaudio_plugin.h>
@@ -98,6 +99,24 @@ QString stageTestPluginDir(const QString &baseDir) {
         "targetApiVersion": "2.0.0",
         "entryPoint": "test_ui_theme_plugin.so",
         "capabilities": ["ui", "theme"]
+      })");
+
+  // Dockable Panel pure-C plugin (API v2.2)
+  const QString panelSrc = buildRoot + "/test_panel/test_panel_plugin.so";
+  const QString panelDst = dstRoot + "/test_panel";
+  QDir().mkpath(panelDst);
+  QFile::copy(panelSrc, panelDst + "/test_panel_plugin.so");
+  writeTextFile(
+      panelDst + "/plugin.json",
+      R"({
+        "id": "com.test.panel",
+        "name": "Test Panel Plugin",
+        "version": "1.0.0",
+        "author": "PicAudio Tests",
+        "description": "Pure C ABI v2.2 dockable panel test plugin.",
+        "targetApiVersion": "2.2.0",
+        "entryPoint": "test_panel_plugin.so",
+        "capabilities": ["panel"]
       })");
 
   return dstRoot;
@@ -569,4 +588,105 @@ TEST_F(PluginManagerTest, LoadsOfficialPluginsAndTestsWebControlHttp) {
   s.remove("plugin_settings/com.picaudio.web_control");
   s.remove("plugin_settings/com.picaudio.listenbrainz");
   s.remove("plugin_settings/com.picaudio.lastfm");
+}
+
+TEST_F(PluginManagerTest, LoadsPureCPanelPluginAndValidatesLocalPaths) {
+  const QString pluginsDir = stageTestPluginDir(m_tempDir->path());
+  const QString allowedPdf = m_tempDir->path() + "/booklet.pdf";
+  const QString blockedScript = m_tempDir->path() + "/evil.sh";
+  ASSERT_TRUE(writeTextFile(allowedPdf, "%PDF-1.4\n"));
+  ASSERT_TRUE(writeTextFile(blockedScript, "#!/bin/sh\n"));
+
+  QString openedPath;
+  QString lastToast;
+  QString lastUpdatedPlugin;
+  QString lastUpdatedPanel;
+
+  adapters::PluginManager manager;
+  manager.setAppDataDirectory(m_tempDir->path() + "/app_data");
+  manager.setToastCallback(
+      [&](const QString &msg, const QString &) { lastToast = msg; });
+  manager.setOpenLocalPathCallback([&](const QString &path) {
+    openedPath = path;
+    return true;
+  });
+  QObject::connect(&manager, &adapters::PluginManager::pluginPanelUpdated,
+                   &manager, [&](const QString &pid, const QString &panelId) {
+                     lastUpdatedPlugin = pid;
+                     lastUpdatedPanel = panelId;
+                   });
+
+  manager.initialize({pluginsDir});
+  manager.scanAndLoadPlugins();
+
+  // Verify panel metadata and refresh clamp (>= 250ms)
+  const auto panels = manager.getAllPluginPanels();
+  ASSERT_EQ(panels.size(), 1);
+  EXPECT_EQ(panels[0].pluginId, "com.test.panel");
+  EXPECT_EQ(panels[0].panelId, "test_panel");
+  EXPECT_EQ(panels[0].elementId, "plugin:com.test.panel:test_panel");
+  EXPECT_EQ(panels[0].title, "Test Dock Panel");
+  EXPECT_EQ(panels[0].preferredRefreshMs, 250u);
+
+  // Verify flat node tree & acyclic parent_index guard (99 -> -1)
+  auto nodes = manager.renderPluginPanel("com.test.panel", "test_panel");
+  ASSERT_EQ(nodes.size(), 6);
+  EXPECT_EQ(nodes[0].type, PICAUDIO_PANEL_NODE_TABS);
+  EXPECT_EQ(nodes[1].type, PICAUDIO_PANEL_NODE_IMAGE);
+  EXPECT_EQ(nodes[1].value, "picaudio://current_artwork");
+  EXPECT_EQ(nodes[3].parentIndex, 2);
+  EXPECT_EQ(nodes[5].parentIndex, -1);
+  EXPECT_EQ(nodes[5].label, "Scans Tab");
+
+  // Verify TAB_CHANGED event + queued notify_panel_updated
+  manager.dispatchPluginPanelEvent("com.test.panel", "test_panel",
+                                   PICAUDIO_PANEL_EVENT_TAB_CHANGED,
+                                   "main_tabs", 1);
+  QCoreApplication::processEvents();
+  EXPECT_EQ(lastUpdatedPlugin, "com.test.panel");
+  EXPECT_EQ(lastUpdatedPanel, "test_panel");
+
+  nodes = manager.renderPluginPanel("com.test.panel", "test_panel");
+  ASSERT_EQ(nodes.size(), 6);
+  EXPECT_EQ(nodes[5].label, "Booklet Tab");
+
+  // Verify open_local_path allowlist allows .pdf and blocks .sh / missing files
+  manager.dispatchPluginPanelEvent("com.test.panel", "test_panel",
+                                   PICAUDIO_PANEL_EVENT_CLICK, "open_file", 0,
+                                   allowedPdf);
+  EXPECT_EQ(openedPath, QFileInfo(allowedPdf).canonicalFilePath());
+
+  openedPath.clear();
+  manager.dispatchPluginPanelEvent("com.test.panel", "test_panel",
+                                   PICAUDIO_PANEL_EVENT_CLICK, "open_blocked",
+                                   0, blockedScript);
+  EXPECT_TRUE(openedPath.isEmpty());
+  EXPECT_FALSE(lastToast.isEmpty());
+
+  // Verify LayoutModel dynamic registration preserves slot across disable/enable
+  LayoutModel layout;
+  QVariantMap desc;
+  desc["elementId"] = panels[0].elementId;
+  desc["pluginId"] = panels[0].pluginId;
+  desc["panelId"] = panels[0].panelId;
+  desc["title"] = panels[0].title;
+  desc["description"] = panels[0].description;
+  desc["defaultZoneId"] = panels[0].defaultZoneId;
+
+  layout.syncPluginElements({desc});
+  EXPECT_TRUE(layout.isElementAvailable(panels[0].elementId));
+  layout.assignElement(panels[0].elementId, "rightSidebar");
+  EXPECT_TRUE(layout.hasElement("rightSidebar", panels[0].elementId));
+
+  // Unload / disable plugin: slot stays docked, marked unavailable
+  layout.syncPluginElements({});
+  EXPECT_TRUE(layout.hasElement("rightSidebar", panels[0].elementId));
+  EXPECT_FALSE(layout.isElementAvailable(panels[0].elementId));
+
+  // Reload plugin: slot becomes available again with metadata intact
+  layout.syncPluginElements({desc});
+  EXPECT_TRUE(layout.hasElement("rightSidebar", panels[0].elementId));
+  EXPECT_TRUE(layout.isElementAvailable(panels[0].elementId));
+
+  manager.unloadAllPlugins();
 }

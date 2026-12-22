@@ -302,6 +302,8 @@ void PluginManager::buildHostApi(LoadedPluginRecord &record) {
   api.set_repeat_mode = &PluginManager::hostSetRepeatMode;
   api.set_shuffle_mode = &PluginManager::hostSetShuffleMode;
   api.set_muted = &PluginManager::hostSetMuted;
+  api.notify_panel_updated = &PluginManager::hostNotifyPanelUpdated;
+  api.open_local_path = &PluginManager::hostOpenLocalPath;
 
   record.hostApi = api;
 }
@@ -395,6 +397,55 @@ void PluginManager::queryCapabilityInterfaces(LoadedPluginRecord &record) {
     record.info.hasSettings =
         (record.settingsVtable && record.settingsVtable->get_fields &&
          record.settingsVtable->get_fields(record.handle, nullptr, 0) > 0);
+  }
+  if (caps & PICAUDIO_CAP_PANEL) {
+    record.panelVtable =
+        checkedVtable<PicAudioPanelVtable>(getIf(PICAUDIO_CAP_PANEL));
+    refreshPluginPanelsMetadata(record);
+  }
+}
+
+void PluginManager::refreshPluginPanelsMetadata(LoadedPluginRecord &record) {
+  record.info.panels.clear();
+  if (!record.panelVtable || !record.panelVtable->get_panels ||
+      !record.handle) {
+    return;
+  }
+  constexpr size_t kMaxPanelsPerPlugin = 16;
+  const size_t total =
+      record.panelVtable->get_panels(record.handle, nullptr, 0);
+  if (total == 0) {
+    return;
+  }
+  const size_t count = std::min(total, kMaxPanelsPerPlugin);
+  std::vector<PicAudioPanelDescriptor> raw(count);
+  for (auto &d : raw) {
+    d.struct_size = sizeof(PicAudioPanelDescriptor);
+  }
+  const size_t populated =
+      record.panelVtable->get_panels(record.handle, raw.data(), raw.size());
+  for (size_t i = 0; i < std::min(populated, raw.size()); ++i) {
+    if (!raw[i].id || !raw[i].id[0] || !raw[i].title || !raw[i].title[0]) {
+      continue;
+    }
+    PluginPanelDescriptor desc;
+    desc.pluginId = record.info.id;
+    desc.panelId = QString::fromUtf8(raw[i].id).trimmed();
+    desc.elementId =
+        QStringLiteral("plugin:%1:%2").arg(desc.pluginId, desc.panelId);
+    desc.title = QString::fromUtf8(raw[i].title).trimmed();
+    desc.description = raw[i].description
+                           ? QString::fromUtf8(raw[i].description).trimmed()
+                           : QString();
+    desc.defaultZoneId =
+        raw[i].default_zone_id && raw[i].default_zone_id[0]
+            ? QString::fromUtf8(raw[i].default_zone_id).trimmed()
+            : QStringLiteral("rightSidebar");
+    desc.preferredRefreshMs =
+        raw[i].preferred_refresh_ms == 0
+            ? 0u
+            : std::clamp<uint32_t>(raw[i].preferred_refresh_ms, 250u, 60000u);
+    record.info.panels.append(desc);
   }
 }
 
@@ -599,6 +650,7 @@ bool PluginManager::loadPluginFromRecord(LoadedPluginRecord &record) {
   ensureCap(PICAUDIO_CAP_UI, "ui");
   ensureCap(PICAUDIO_CAP_CODEC, "codec");
   ensureCap(PICAUDIO_CAP_SETTINGS, "settings");
+  ensureCap(PICAUDIO_CAP_PANEL, "panel");
 
   queryCapabilityInterfaces(record);
 
@@ -648,7 +700,9 @@ void PluginManager::unloadPluginRecord(LoadedPluginRecord &record) {
   record.uiVtable = nullptr;
   record.codecVtable = nullptr;
   record.settingsVtable = nullptr;
+  record.panelVtable = nullptr;
   record.hostContext.reset();
+  record.info.panels.clear();
   record.info.hasSettings = false;
   record.info.hasWindow = false;
   record.info.windowVisible = false;
@@ -818,6 +872,125 @@ void PluginManager::setToastCallback(
 void PluginManager::setOpenUrlCallback(std::function<bool(const QString &)> cb) {
   std::lock_guard<std::recursive_mutex> lock(m_mutex);
   m_openUrlCallback = std::move(cb);
+}
+
+void PluginManager::setOpenLocalPathCallback(
+    std::function<bool(const QString &)> cb) {
+  std::lock_guard<std::recursive_mutex> lock(m_mutex);
+  m_openLocalPathCallback = std::move(cb);
+}
+
+QVector<PluginPanelDescriptor> PluginManager::getAllPluginPanels() const {
+  std::lock_guard<std::recursive_mutex> lock(m_mutex);
+  QVector<PluginPanelDescriptor> out;
+  for (const auto &rec : m_plugins) {
+    if (rec && rec->info.loaded && rec->info.enabled) {
+      for (const auto &p : rec->info.panels) {
+        out.append(p);
+      }
+    }
+  }
+  return out;
+}
+
+QVector<PluginPanelNode>
+PluginManager::renderPluginPanel(const QString &pluginId,
+                                 const QString &panelId) const {
+  auto record = findPluginRecord(pluginId);
+  if (!record || !record->info.loaded || !record->info.enabled ||
+      !record->panelVtable || !record->panelVtable->render_panel ||
+      !record->handle) {
+    return {};
+  }
+
+  constexpr size_t kMaxPanelNodes = 512;
+  const QByteArray panelIdUtf8 = panelId.toUtf8();
+  const size_t total = record->panelVtable->render_panel(
+      record->handle, panelIdUtf8.constData(), nullptr, 0);
+  if (total == 0) {
+    return {};
+  }
+
+  const size_t count = std::min(total, kMaxPanelNodes);
+  std::vector<PicAudioPanelNode> raw(count);
+  for (auto &n : raw) {
+    n.struct_size = sizeof(PicAudioPanelNode);
+    n.parent_index = -1;
+  }
+
+  const size_t populated = record->panelVtable->render_panel(
+      record->handle, panelIdUtf8.constData(), raw.data(), raw.size());
+  const size_t safeCount = std::min(populated, raw.size());
+
+  QVector<PluginPanelNode> out;
+  out.reserve(static_cast<int>(safeCount));
+  for (size_t i = 0; i < safeCount; ++i) {
+    const auto &src = raw[i];
+    PluginPanelNode dst;
+    dst.type = src.type;
+    // Enforce acyclic tree: parent_index must reference an earlier container.
+    int32_t parentIdx = src.parent_index;
+    if (parentIdx >= 0 &&
+        (static_cast<size_t>(parentIdx) >= i ||
+         (out[parentIdx].type != PICAUDIO_PANEL_NODE_ROW &&
+          out[parentIdx].type != PICAUDIO_PANEL_NODE_COLUMN))) {
+      parentIdx = -1;
+    }
+    dst.parentIndex = parentIdx;
+    dst.flags = src.flags;
+    dst.id = src.id ? QString::fromUtf8(src.id) : QString();
+    dst.label = src.label ? QString::fromUtf8(src.label) : QString();
+    dst.value = src.value ? QString::fromUtf8(src.value) : QString();
+    dst.tooltip = src.tooltip ? QString::fromUtf8(src.tooltip) : QString();
+    dst.intValue = src.int_value;
+    dst.floatValue = src.float_value;
+    out.append(std::move(dst));
+  }
+  return out;
+}
+
+uint32_t PluginManager::getPluginPanelRefreshMs(const QString &pluginId,
+                                                const QString &panelId) const {
+  std::lock_guard<std::recursive_mutex> lock(m_mutex);
+  for (const auto &rec : m_plugins) {
+    if (rec && rec->info.id == pluginId && rec->info.loaded &&
+        rec->info.enabled) {
+      for (const auto &p : rec->info.panels) {
+        if (p.panelId == panelId) {
+          return p.preferredRefreshMs;
+        }
+      }
+    }
+  }
+  return 0;
+}
+
+void PluginManager::dispatchPluginPanelEvent(const QString &pluginId,
+                                             const QString &panelId,
+                                             PicAudioPanelEventType type,
+                                             const QString &controlId,
+                                             int intValue,
+                                             const QString &strValue) {
+  auto record = findPluginRecord(pluginId);
+  if (!record || !record->info.loaded || !record->info.enabled ||
+      !record->panelVtable || !record->panelVtable->on_panel_event ||
+      !record->handle) {
+    return;
+  }
+
+  const QByteArray panelIdUtf8 = panelId.toUtf8();
+  const QByteArray controlIdUtf8 = controlId.toUtf8();
+  const QByteArray strValueUtf8 = strValue.toUtf8();
+
+  PicAudioPanelEvent evt{};
+  evt.struct_size = sizeof(PicAudioPanelEvent);
+  evt.type = type;
+  evt.panel_id = panelIdUtf8.constData();
+  evt.control_id = controlIdUtf8.isEmpty() ? nullptr : controlIdUtf8.constData();
+  evt.int_value = intValue;
+  evt.str_value = strValueUtf8.isEmpty() ? nullptr : strValueUtf8.constData();
+
+  record->panelVtable->on_panel_event(record->handle, &evt);
 }
 
 QVector<PluginSettingSchemaField>
@@ -1704,6 +1877,74 @@ void PluginManager::hostSetMuted(void *ctx, uint8_t muted) {
   if (fn) {
     fn(muted != 0);
   }
+}
+
+void PluginManager::hostNotifyPanelUpdated(void *ctx, const char *panelId) {
+  auto *hc = static_cast<HostContext *>(ctx);
+  if (!hc || !hc->manager) {
+    return;
+  }
+  PluginManager *mgr = hc->manager;
+  const QString pluginId = hc->pluginId;
+  const QString qPanelId = panelId ? QString::fromUtf8(panelId) : QString();
+  QMetaObject::invokeMethod(
+      mgr,
+      [mgr, pluginId, qPanelId]() {
+        emit mgr->pluginPanelUpdated(pluginId, qPanelId);
+      },
+      Qt::QueuedConnection);
+}
+
+bool PluginManager::isAllowedLocalPathExtension(const QString &path) {
+  static const QStringList kAllowedExts = {
+      QStringLiteral("jpg"),  QStringLiteral("jpeg"), QStringLiteral("png"),
+      QStringLiteral("bmp"),  QStringLiteral("gif"),  QStringLiteral("webp"),
+      QStringLiteral("pdf"),  QStringLiteral("txt"),  QStringLiteral("md"),
+      QStringLiteral("lrc"),  QStringLiteral("nfo")};
+  const QString ext = QFileInfo(path).suffix().toLower();
+  return !ext.isEmpty() && kAllowedExts.contains(ext);
+}
+
+int PluginManager::hostOpenLocalPath(void *ctx, const char *utf8Path) {
+  auto *hc = static_cast<HostContext *>(ctx);
+  if (!hc || !hc->manager || !utf8Path || !utf8Path[0]) {
+    return 0;
+  }
+  const QString rawPath = QString::fromUtf8(utf8Path).trimmed();
+  if (rawPath.isEmpty()) {
+    return 0;
+  }
+
+  const QFileInfo fi(rawPath);
+  if (!fi.exists() || !fi.isFile()) {
+    qWarning() << "[Plugin:" << hc->pluginId
+               << "] open_local_path rejected missing/non-file:" << rawPath;
+    return 0;
+  }
+
+  const QString canonical = fi.canonicalFilePath();
+  if (canonical.isEmpty() || !isAllowedLocalPathExtension(canonical)) {
+    qWarning() << "[Plugin:" << hc->pluginId
+               << "] open_local_path blocked disallowed file type:" << rawPath;
+    std::function<void(const QString &, const QString &)> toast;
+    {
+      std::lock_guard<std::recursive_mutex> lock(hc->manager->m_mutex);
+      toast = hc->manager->m_toastCallback;
+    }
+    if (toast) {
+      toast(QStringLiteral("Blocked opening unsupported file type: %1")
+                .arg(fi.fileName()),
+            QStringLiteral("warning"));
+    }
+    return 0;
+  }
+
+  std::function<bool(const QString &)> fn;
+  {
+    std::lock_guard<std::recursive_mutex> lock(hc->manager->m_mutex);
+    fn = hc->manager->m_openLocalPathCallback;
+  }
+  return (fn && fn(canonical)) ? 1 : 0;
 }
 
 } // namespace adapters
