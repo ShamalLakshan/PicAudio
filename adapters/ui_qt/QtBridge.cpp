@@ -1,5 +1,6 @@
 #include "QtBridge.hpp"
 #include "audio/CueSheetParser.hpp"
+#include "audio/SupportedAudioFormats.hpp"
 #include "audio/WaveformExtractor.hpp"
 #include "audio/dsp/AutoEqDatabase.hpp"
 #include "audio/dsp/EqFileParser.hpp"
@@ -7,7 +8,13 @@
 #include "dsp/equalizerdsp.h"
 #include "metadata/TagLibMetadataAdapter.hpp"
 #include "plugin/PluginManager.hpp"
+#include "providers/AlbumArtImageProvider.hpp"
 #include "providers/ArtistImageManager.hpp"
+#include "providers/CoverArtArchiveService.hpp"
+#include "providers/PluginCanvasItem.hpp"
+#include <QQmlEngine>
+#include <mutex>
+#include <QBuffer>
 #include <QClipboard>
 #include <QDateTime>
 #include <QDesktopServices>
@@ -17,10 +24,12 @@
 #include <QFileInfo>
 #include <QFileSystemWatcher>
 #include <QGuiApplication>
+#include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QKeySequence>
+#include <QMimeData>
 #include <QQmlApplicationEngine>
 #include <QRegularExpression>
 #include <QScreen>
@@ -39,8 +48,14 @@
 
 QtBridge::QtBridge(core::PlayerService &player, core::LibraryService &library,
                    adapters::ThemeLoader *themeLoader, QObject *parent)
-    : QObject(parent), m_player(player), m_library(library),
-      m_themeLoader(themeLoader) {
+  : QObject(parent), m_player(player), m_library(library),
+    m_themeLoader(themeLoader) {
+
+  static std::once_flag s_canvasTypeRegistered;
+  std::call_once(s_canvasTypeRegistered, []() {
+    qmlRegisterType<PluginCanvasItem>("PicAudioCanvas", 1, 0,
+                                      "PluginCanvasItem");
+  });
 
   // Initialize hotkeys registry
   initDefaultHotkeys();
@@ -64,19 +79,14 @@ QtBridge::QtBridge(core::PlayerService &player, core::LibraryService &library,
 
   m_tabModel = new TabListModel(m_tabService.get(), this);
   m_layoutModel = new LayoutModel(this);
+  m_layoutModel->setAutoSave(true);
   m_viewRegistryModel = new ViewRegistryModel(this);
 
-  // Wire tab switch to layout overrides and data source scoping
+  // Tabs only switch the main panel source; sidebars and surrounding panels
+  // stay consistent across tabs.
   connect(m_tabModel, &TabListModel::tabSwitched, this,
           [this](int /*oldIndex*/, int /*newIndex*/, const QString &sourceId,
-                 const QString &viewId) {
-            applyTabSource(sourceId);
-            if (m_viewRegistryModel && m_layoutModel) {
-              QVariantMap overrides =
-                  m_viewRegistryModel->getPanelOverrides(viewId);
-              m_layoutModel->applyLayoutOverrides(overrides);
-            }
-          });
+                 const QString & /*viewId*/) { applyTabSource(sourceId); });
 
   // Wire layout preset changes to active tab view recommendations
   connect(
@@ -89,16 +99,9 @@ QtBridge::QtBridge(core::PlayerService &player, core::LibraryService &library,
         }
       });
 
-  // Apply initial layout overrides and source scoping for active tab
+  // Apply initial source scoping for active tab
   if (m_tabModel) {
     applyTabSource(m_tabModel->activeSourceId());
-    if (m_viewRegistryModel && m_layoutModel) {
-      QString initialViewId = m_tabModel->activeViewId();
-      if (!initialViewId.isEmpty()) {
-        m_layoutModel->applyLayoutOverrides(
-            m_viewRegistryModel->getPanelOverrides(initialViewId));
-      }
-    }
   }
 
   m_waveformExtractor = std::make_unique<adapters::WaveformExtractor>();
@@ -139,6 +142,40 @@ QtBridge::QtBridge(core::PlayerService &player, core::LibraryService &library,
           [this](const QString &artistName, const QString & /*diskPath*/) {
             emit artistArtChanged(artistName);
           });
+
+  m_coverArtArchiveService =
+      std::make_unique<adapters::CoverArtArchiveService>(nullptr, this);
+  m_coverArtArchiveService->setEnabled(m_coverArtArchiveEnabled);
+  connect(m_coverArtArchiveService.get(),
+          &adapters::CoverArtArchiveService::searchStarted, this,
+          &QtBridge::coverArtSearchStarted);
+  connect(m_coverArtArchiveService.get(),
+          &adapters::CoverArtArchiveService::searchStatus, this,
+          &QtBridge::coverArtSearchStatus);
+  connect(m_coverArtArchiveService.get(),
+          &adapters::CoverArtArchiveService::searchResultsReady, this,
+          &QtBridge::coverArtSearchResultsReady);
+  connect(m_coverArtArchiveService.get(),
+          &adapters::CoverArtArchiveService::thumbnailReady, this,
+          &QtBridge::coverArtThumbnailReady);
+  connect(m_coverArtArchiveService.get(),
+          &adapters::CoverArtArchiveService::searchFailed, this,
+          &QtBridge::coverArtSearchFailed);
+  connect(m_coverArtArchiveService.get(),
+          &adapters::CoverArtArchiveService::artworkDownloaded, this,
+          [this](const QString &mbid, const QByteArray &data,
+                 const QString &mimeType) {
+            m_pendingArchiveMbid = mbid;
+            m_pendingArchiveBytes = data;
+            m_pendingArchiveMime = mimeType;
+            const QString dataUrl =
+                QStringLiteral("data:%1;base64,%2")
+                    .arg(mimeType, QString::fromLatin1(data.toBase64()));
+            emit coverArtArchiveReady(mbid, dataUrl);
+          });
+  connect(m_coverArtArchiveService.get(),
+          &adapters::CoverArtArchiveService::artworkDownloadFailed, this,
+          &QtBridge::coverArtArchiveDownloadFailed);
 
   populateDefaultSmartPlaylists();
   setupFilesystemWatcher();
@@ -200,7 +237,7 @@ void QtBridge::loadSettings() {
   m_showRemainingTime = s.value("playback/showRemainingTime", false).toBool();
   m_volumeLocked = s.value("playback/volumeLocked", false).toBool();
 
-  // Queue & Ergonomics
+  // Queue
   m_doubleClickAction =
       s.value("playback/doubleClickAction", "Play Now").toString();
   m_middleClickAction =
@@ -220,10 +257,22 @@ void QtBridge::loadSettings() {
   m_monitoredFolders = s.value("library/monitoredFolders").toStringList();
   m_filesystemWatcher = s.value("library/filesystemWatcher", true).toBool();
   m_autoScanOnStartup = s.value("library/autoScanOnStartup", false).toBool();
-  QStringList defaultFormats = {"FLAC", "WAV", "ALAC", "AIFF", "DSD (DSF/DFF)",
-                                "MP3",  "AAC", "M4A",  "OGG",  "OPUS"};
-  m_formatFilters =
-      s.value("library/formatFilters", defaultFormats).toStringList();
+  const QStringList defaultFormats = availableFormatFilterGroups();
+  if (s.contains("library/formatFilters")) {
+    m_formatFilters = s.value("library/formatFilters").toStringList();
+    if (s.value("library/formatFiltersVersion", 1).toInt() < 2) {
+      for (const QString &group : defaultFormats) {
+        if (!m_formatFilters.contains(group, Qt::CaseInsensitive)) {
+          m_formatFilters.append(group);
+        }
+      }
+      s.setValue("library/formatFilters", m_formatFilters);
+      s.setValue("library/formatFiltersVersion", 2);
+    }
+  } else {
+    m_formatFilters = defaultFormats;
+  }
+  syncMetadataFilterGroups();
   m_excludeFolders =
       s.value("library/excludeFolders",
               ".*, node_modules, temp, @eaDir, System Volume Information")
@@ -233,6 +282,11 @@ void QtBridge::loadSettings() {
   m_library.getMetadataExtractor().setArtworkPriority(
       m_artworkPriority != "External Folder Art First");
   m_syncRatingsToTags = s.value("library/syncRatingsToTags", false).toBool();
+  m_coverArtArchiveEnabled =
+      s.value("library/coverArtArchiveEnabled", true).toBool();
+  if (m_coverArtArchiveService) {
+    m_coverArtArchiveService->setEnabled(m_coverArtArchiveEnabled);
+  }
   m_groupAlbumsByTitle = s.value("library/groupAlbumsByTitle", true).toBool();
   m_library.getDatabasePort().setGroupAlbumsByTitle(m_groupAlbumsByTitle);
 
@@ -307,21 +361,10 @@ void QtBridge::loadSettings() {
   }
 
   // Metadata & Scrobbling
-  m_lastfmEnabled = s.value("metadata/lastfmEnabled", false).toBool();
-  m_lastfmUsername = s.value("metadata/lastfmUsername", "").toString();
-  m_lastfmSessionKey = s.value("metadata/lastfmSessionKey", "").toString();
-  m_listenbrainzEnabled =
-      s.value("metadata/listenbrainzEnabled", false).toBool();
-  m_listenbrainzToken = s.value("metadata/listenbrainzToken", "").toString();
-  m_listenbrainzApiUrl =
-      s.value("metadata/listenbrainzApiUrl", "https://api.listenbrainz.org/1/")
-          .toString();
   m_scrobbleThresholdPercent =
       s.value("metadata/scrobbleThresholdPercent", 50).toInt();
   m_scrobbleThresholdTimeSec =
       s.value("metadata/scrobbleThresholdTimeSec", 240).toInt();
-  m_offlineScrobbleCache =
-      s.value("metadata/offlineScrobbleCache", true).toBool();
   m_lyricsProviderOrder =
       s.value("metadata/lyricsProviderOrder", "Local .lrc sidecar first")
           .toString();
@@ -353,7 +396,7 @@ void QtBridge::saveSettings() {
   s.setValue("playback/showRemainingTime", m_showRemainingTime);
   s.setValue("playback/volumeLocked", m_volumeLocked);
 
-  // Queue & Ergonomics
+  // Queue
   s.setValue("playback/doubleClickAction", m_doubleClickAction);
   s.setValue("playback/middleClickAction", m_middleClickAction);
   s.setValue("playback/queueAutoFillMode", m_queueAutoFillMode);
@@ -367,9 +410,11 @@ void QtBridge::saveSettings() {
   s.setValue("library/filesystemWatcher", m_filesystemWatcher);
   s.setValue("library/autoScanOnStartup", m_autoScanOnStartup);
   s.setValue("library/formatFilters", m_formatFilters);
+  s.setValue("library/formatFiltersVersion", 2);
   s.setValue("library/excludeFolders", m_excludeFolders);
   s.setValue("library/artworkPriority", m_artworkPriority);
   s.setValue("library/syncRatingsToTags", m_syncRatingsToTags);
+  s.setValue("library/coverArtArchiveEnabled", m_coverArtArchiveEnabled);
   s.setValue("library/groupAlbumsByTitle", m_groupAlbumsByTitle);
 
   // General
@@ -417,15 +462,8 @@ void QtBridge::saveSettings() {
   }
 
   // Metadata & Scrobbling
-  s.setValue("metadata/lastfmEnabled", m_lastfmEnabled);
-  s.setValue("metadata/lastfmUsername", m_lastfmUsername);
-  s.setValue("metadata/lastfmSessionKey", m_lastfmSessionKey);
-  s.setValue("metadata/listenbrainzEnabled", m_listenbrainzEnabled);
-  s.setValue("metadata/listenbrainzToken", m_listenbrainzToken);
-  s.setValue("metadata/listenbrainzApiUrl", m_listenbrainzApiUrl);
   s.setValue("metadata/scrobbleThresholdPercent", m_scrobbleThresholdPercent);
   s.setValue("metadata/scrobbleThresholdTimeSec", m_scrobbleThresholdTimeSec);
-  s.setValue("metadata/offlineScrobbleCache", m_offlineScrobbleCache);
   s.setValue("metadata/lyricsProviderOrder", m_lyricsProviderOrder);
   s.setValue("metadata/autoFetchLyrics", m_autoFetchLyrics);
   s.setValue("metadata/fetchArtistImagesOnline", m_fetchArtistImagesOnline);
@@ -467,18 +505,46 @@ void QtBridge::setupPositionTimer() {
         }
       }
 
-      // Listening Statistics & Scrobble threshold (Phase 4 / Issue #49)
+      // Listening statistics & scrobble threshold
       m_currentTrackListenMs += 250;
+      if (m_pluginManager) {
+        m_pluginManager->routePositionChanged(
+            realPos, static_cast<uint64_t>(std::max<qint64>(0, m_durationMs)));
+      }
       if (!m_hasScrobbledCurrentTrack && curOpt.has_value()) {
-        bool halfDuration =
-            (m_durationMs > 0 && m_positionMs >= (m_durationMs / 2));
-        bool fourMinutes =
-            (m_positionMs >= 240000 || m_currentTrackListenMs >= 240000);
-        if (halfDuration || fourMinutes) {
+        const qint64 pct = std::clamp(m_scrobbleThresholdPercent, 10, 100);
+        const qint64 thresholdMs =
+            std::max<qint64>(1000, m_scrobbleThresholdTimeSec * 1000LL);
+        const bool pctReached =
+            (m_durationMs > 0 && m_positionMs >= (m_durationMs * pct) / 100);
+        const bool timeReached =
+            (m_positionMs >= thresholdMs ||
+             m_currentTrackListenMs >= thresholdMs);
+        if (pctReached || timeReached) {
           m_hasScrobbledCurrentTrack = true;
-          m_library.recordTrackPlayed(
-              curOpt->id,
-              static_cast<uint64_t>(QDateTime::currentSecsSinceEpoch()));
+          const uint64_t ts =
+              static_cast<uint64_t>(QDateTime::currentSecsSinceEpoch());
+          m_library.recordTrackPlayed(curOpt->id, ts);
+          if (m_pluginManager) {
+            PicAudioTrackInfo info{};
+            info.struct_size = sizeof(PicAudioTrackInfo);
+            info.id = curOpt->id.c_str();
+            info.title = curOpt->title.c_str();
+            info.artist = curOpt->artist.c_str();
+            info.album = curOpt->album.c_str();
+            info.album_artist = curOpt->albumArtist.c_str();
+            info.genre = curOpt->genre.c_str();
+            info.file_path = curOpt->filePath.c_str();
+            info.year = curOpt->year;
+            info.track_number = curOpt->trackNumber;
+            info.disc_number = curOpt->discNumber;
+            info.sample_rate = curOpt->sampleRate;
+            info.bitrate = curOpt->bitrate;
+            info.bit_depth = curOpt->bitDepth;
+            info.channels = static_cast<uint8_t>(curOpt->channels);
+            info.duration_ms = curOpt->durationMs;
+            m_pluginManager->routeTrackScrobbled(info, ts);
+          }
           emit ratingsChanged();
           refreshHistory();
         }
@@ -500,48 +566,63 @@ void QtBridge::setupPositionTimer() {
 
 void QtBridge::setupVisualizerTimer() {
   m_visualizerTimer = new QTimer(this);
-  m_visualizerTimer->setInterval(33); // ~30-60 FPS smooth updates
+  m_visualizerTimer->setInterval(33); // ~30 Hz update timer
   connect(m_visualizerTimer, &QTimer::timeout, this,
           &QtBridge::updateVisualizerData);
   m_visualizerTimer->start();
 }
 
 void QtBridge::updateVisualizerData() {
-  if (m_pluginManager) {
-    float pluginBands[36];
-    size_t count = m_pluginManager->getFrequencyBands(pluginBands, 36);
+  constexpr size_t kBandCount = 48;
+  std::vector<float> bands;
+
+  if (m_pluginManager && !m_pluginManager->activeVisualizerId().isEmpty()) {
+    float pluginBands[kBandCount]{};
+    const size_t count =
+        m_pluginManager->getFrequencyBands(pluginBands, kBandCount);
     if (count > 0) {
-      m_visualizerBands.clear();
-      m_visualizerBands.reserve(static_cast<qsizetype>(count));
-      for (size_t i = 0; i < count; ++i) {
-        m_visualizerBands.append(pluginBands[i]);
-      }
-      auto wave = m_player.getWaveformSamples(64);
-      m_visualizerWaveform.clear();
-      m_visualizerWaveform.reserve(static_cast<qsizetype>(wave.size()));
-      for (float w : wave) {
-        m_visualizerWaveform.append(w);
-      }
-      m_visualizerLevel = m_player.getAudioLevel();
-      emit visualizerDataChanged();
-      return;
+      bands.assign(pluginBands, pluginBands + count);
     }
   }
 
-  auto bands = m_player.getFrequencyBands(36);
-  auto wave = m_player.getWaveformSamples(64);
-  float level = m_player.getAudioLevel();
+  if (bands.empty()) {
+    bands = m_player.getFrequencyBands(kBandCount);
+  }
 
-  bool hasEnergy = (level > 0.001f);
-  if (!hasEnergy && !m_isPlaying && m_visualizerLevel < 0.001f &&
-      m_visualizerBands.isEmpty()) {
+  auto wave = m_player.getWaveformSamples(96);
+  const float level = m_player.getAudioLevel();
+
+  const bool hasEnergy = (level > 0.001f);
+  bool hasPeakEnergy = false;
+  for (float p : m_visualizerPeakState) {
+    if (p > 0.005f) {
+      hasPeakEnergy = true;
+      break;
+    }
+  }
+  if (!hasEnergy && !hasPeakEnergy && !m_isPlaying &&
+      m_visualizerLevel < 0.001f && m_visualizerBands.isEmpty()) {
     return;
   }
 
+  // Update peak-hold caps with slow gravity decay
+  if (m_visualizerPeakState.size() != bands.size()) {
+    m_visualizerPeakState.assign(bands.size(), 0.0f);
+  }
   m_visualizerBands.clear();
+  m_visualizerPeaks.clear();
   m_visualizerBands.reserve(static_cast<qsizetype>(bands.size()));
-  for (float b : bands) {
-    m_visualizerBands.append(b);
+  m_visualizerPeaks.reserve(static_cast<qsizetype>(bands.size()));
+  for (size_t i = 0; i < bands.size(); ++i) {
+    const float val = std::clamp(bands[i], 0.0f, 1.0f);
+    float &peak = m_visualizerPeakState[i];
+    if (val >= peak) {
+      peak = val;
+    } else {
+      peak = std::max(0.0f, peak - 0.016f);
+    }
+    m_visualizerBands.append(val);
+    m_visualizerPeaks.append(peak);
   }
 
   m_visualizerWaveform.clear();
@@ -561,33 +642,64 @@ int QtBridge::visualizerStyle() const {
 }
 
 void QtBridge::setVisualizerStyle(int style) {
-  if (style != visualizerStyle()) {
+  const int clamped = std::clamp(style, 0, 3);
+  if (clamped != visualizerStyle()) {
     QSettings s(QStringLiteral("PicAudio"), QStringLiteral("PicAudio"));
-    s.setValue(QStringLiteral("visualizer/style"), style);
+    s.setValue(QStringLiteral("visualizer/style"), clamped);
     emit visualizerStyleChanged();
   }
 }
 
+QString QtBridge::activeVisualizerId() const {
+  return m_pluginManager ? m_pluginManager->activeVisualizerId() : QString();
+}
+
+void QtBridge::setActiveVisualizerId(const QString &pluginId) {
+  if (m_pluginManager) {
+    m_pluginManager->setActiveVisualizerId(pluginId);
+  }
+}
+
+QVariantList QtBridge::getAvailableVisualizers() const {
+  QVariantList list;
+  QVariantMap builtIn;
+  builtIn[QStringLiteral("id")] = QString();
+  builtIn[QStringLiteral("name")] = QStringLiteral("Built-in Spectrum");
+  list.append(builtIn);
+
+  if (m_pluginManager) {
+    for (const auto &p : m_pluginManager->getVisualizerPlugins()) {
+      QVariantMap entry;
+      entry[QStringLiteral("id")] = p.id;
+      entry[QStringLiteral("name")] = p.name;
+      list.append(entry);
+    }
+  }
+  return list;
+}
+
 QString QtBridge::activeVisualizerName() const {
   if (m_pluginManager) {
-    const auto plugins = m_pluginManager->getDiscoveredPlugins();
-    for (const auto &p : plugins) {
-      if (p.loaded && p.enabled &&
-          p.capabilities.contains(QStringLiteral("visualizer"))) {
-        return p.name;
+    const QString activeId = m_pluginManager->activeVisualizerId();
+    if (!activeId.isEmpty()) {
+      for (const auto &p : m_pluginManager->getVisualizerPlugins()) {
+        if (p.id == activeId) {
+          return p.name;
+        }
       }
     }
   }
-  return QStringLiteral("Internal Spectrum");
+  return QStringLiteral("Built-in Spectrum");
 }
 
 bool QtBridge::hasActiveVisualizerPlugin() const {
   if (m_pluginManager) {
-    const auto plugins = m_pluginManager->getDiscoveredPlugins();
-    for (const auto &p : plugins) {
-      if (p.loaded && p.enabled &&
-          p.capabilities.contains(QStringLiteral("visualizer"))) {
-        return true;
+    const QString activeId = m_pluginManager->activeVisualizerId();
+    if (!activeId.isEmpty()) {
+      for (const auto &p : m_pluginManager->getVisualizerPlugins()) {
+        if (p.id == activeId) {
+          return true;
+        }
       }
     }
   }
@@ -636,13 +748,16 @@ QString QtBridge::formatBytes(uint64_t bytes) {
 }
 
 QString QtBridge::currentArtUrl() const {
+  const QString suffix =
+      (m_artRevision > 0) ? QStringLiteral("?v=%1").arg(m_artRevision)
+                          : QString();
   if (m_currentArtHash.isEmpty()) {
     if (!m_currentFilePath.isEmpty()) {
-      return "image://albumart/" + m_currentFilePath;
+      return "image://albumart/" + m_currentFilePath + suffix;
     }
     return "image://albumart/default";
   }
-  return "image://albumart/" + m_currentArtHash;
+  return "image://albumart/" + m_currentArtHash + suffix;
 }
 
 int QtBridge::repeatMode() const {
@@ -842,6 +957,9 @@ void QtBridge::scanDirectory(const QString &folderPath) {
               QString("Scan complete: %1 tracks indexed").arg(count);
           emit scanningChanged();
           emit scanFinished(static_cast<int>(count));
+          if (m_pluginManager) {
+            m_pluginManager->routeScanCompleted(count);
+          }
         },
         Qt::QueuedConnection);
   }).detach();
@@ -1419,9 +1537,14 @@ QVariantList QtBridge::getAlbumTracks(const QString &albumTitle,
     map["title"] = QString::fromStdString(t.title);
     map["artist"] = QString::fromStdString(t.artist);
     map["album"] = QString::fromStdString(t.album);
+    map["albumArtist"] = QString::fromStdString(t.albumArtist);
     map["genre"] = QString::fromStdString(t.genre);
     map["year"] = t.year;
     map["trackNumber"] = t.trackNumber;
+    map["discNumber"] = t.discNumber;
+    map["comment"] = QString::fromStdString(t.comment);
+    map["artHash"] = QString::fromStdString(t.artHash);
+    map["isVirtualTrack"] = t.isVirtualTrack;
     map["filePath"] = QString::fromStdString(t.filePath);
     map["durationMs"] = static_cast<qint64>(t.durationMs);
     map["durationFormatted"] = formatTime(t.durationMs);
@@ -1642,20 +1765,25 @@ void QtBridge::updatePlaybackState(const core::Track &track) {
   refreshHistory();
 
   if (m_pluginManager) {
-    picaudio::plugin::PicAudioTrackInfo info{};
+    PicAudioTrackInfo info{};
+    info.struct_size = sizeof(PicAudioTrackInfo);
     info.id = track.id.c_str();
     info.title = track.title.c_str();
     info.artist = track.artist.c_str();
     info.album = track.album.c_str();
-    info.albumArtist = track.artist.c_str();
+    info.album_artist = track.albumArtist.c_str();
     info.genre = track.genre.c_str();
+    info.file_path = track.filePath.c_str();
     info.year = track.year;
-    info.trackNumber = track.trackNumber;
-    info.durationMs = track.durationMs;
-    info.filePath = track.filePath.c_str();
+    info.track_number = track.trackNumber;
+    info.disc_number = track.discNumber;
+    info.sample_rate = track.sampleRate;
+    info.bitrate = track.bitrate;
+    info.bit_depth = track.bitDepth;
+    info.channels = static_cast<uint8_t>(track.channels);
+    info.duration_ms = track.durationMs;
     m_pluginManager->routeTrackStarted(info);
-    m_pluginManager->routePlaybackStateChanged(
-        picaudio::plugin::PicAudioPlaybackState::Playing);
+    m_pluginManager->routePlaybackStateChanged(PICAUDIO_STATE_PLAYING);
   }
 }
 
@@ -1665,14 +1793,12 @@ void QtBridge::togglePlayPause() {
   if (m_isPlaying) {
     m_positionTimer->start();
     if (m_pluginManager) {
-      m_pluginManager->routePlaybackStateChanged(
-          picaudio::plugin::PicAudioPlaybackState::Playing);
+      m_pluginManager->routePlaybackStateChanged(PICAUDIO_STATE_PLAYING);
     }
   } else {
     m_positionTimer->stop();
     if (m_pluginManager) {
-      m_pluginManager->routePlaybackStateChanged(
-          picaudio::plugin::PicAudioPlaybackState::Paused);
+      m_pluginManager->routePlaybackStateChanged(PICAUDIO_STATE_PAUSED);
     }
   }
   emit playbackChanged();
@@ -1694,8 +1820,7 @@ void QtBridge::stop() {
   m_activeLyricIndex = -1;
   m_positionTimer->stop();
   if (m_pluginManager) {
-    m_pluginManager->routePlaybackStateChanged(
-        picaudio::plugin::PicAudioPlaybackState::Stopped);
+    m_pluginManager->routePlaybackStateChanged(PICAUDIO_STATE_STOPPED);
   }
   emit playbackChanged();
   emit positionChanged();
@@ -1736,6 +1861,9 @@ void QtBridge::seek(qint64 posMs) {
   m_positionMs = std::clamp(posMs, qint64(0), maxPos);
   m_positionStr = formatTime(m_positionMs);
   m_player.seek(static_cast<uint64_t>(m_positionMs));
+  if (m_pluginManager) {
+    m_pluginManager->routeTrackSeeked(static_cast<uint64_t>(m_positionMs));
+  }
   emit positionChanged();
   updateActiveLyricIndex();
 }
@@ -2714,6 +2842,8 @@ void QtBridge::openAudioFile(const QString &filePath) {
     m_trackModel->loadAllTracks();
     m_albumModel->reload();
     syncQueueModel();
+  } else {
+    showToast("Unsupported or unplayable audio file", "warning");
   }
 }
 
@@ -2760,15 +2890,17 @@ void QtBridge::openFolder(const QString &folderPath, bool enqueue) {
 
 QStringList QtBridge::extractAudioFilesFromUrls(const QList<QUrl> &urls) {
   QStringList audioFiles;
-  static const QStringList extensions = {
-      QStringLiteral(".flac"), QStringLiteral(".wav"), QStringLiteral(".aiff"),
-      QStringLiteral(".aif"),  QStringLiteral(".mp3"), QStringLiteral(".m4a"),
-      QStringLiteral(".alac"), QStringLiteral(".mp4"), QStringLiteral(".m4b"),
-      QStringLiteral(".aac"),  QStringLiteral(".ogg"), QStringLiteral(".oga"),
-      QStringLiteral(".opus"), QStringLiteral(".spx"), QStringLiteral(".dsf"),
-      QStringLiteral(".dff"),  QStringLiteral(".ape"), QStringLiteral(".wv"),
-      QStringLiteral(".wma"),  QStringLiteral(".cue"), QStringLiteral(".m3u"),
-      QStringLiteral(".m3u8"), QStringLiteral(".pls")};
+  auto isSupportedDropExt = [](const QString &extWithDot) {
+    if (extWithDot == QStringLiteral(".cue") ||
+        extWithDot == QStringLiteral(".m3u") ||
+        extWithDot == QStringLiteral(".m3u8") ||
+        extWithDot == QStringLiteral(".pls") ||
+        extWithDot == QStringLiteral(".xspf")) {
+      return true;
+    }
+    return adapters::SupportedAudioFormats::isExtensionSupported(
+        extWithDot.toStdString());
+  };
 
   for (const QUrl &url : urls) {
     QString path = url.isLocalFile() ? url.toLocalFile() : url.toString();
@@ -2786,13 +2918,13 @@ QStringList QtBridge::extractAudioFilesFromUrls(const QList<QUrl> &urls) {
       while (it.hasNext()) {
         it.next();
         QString ext = QStringLiteral(".") + it.fileInfo().suffix().toLower();
-        if (extensions.contains(ext)) {
+        if (isSupportedDropExt(ext)) {
           audioFiles.append(it.filePath());
         }
       }
     } else if (fi.isFile()) {
       QString ext = QStringLiteral(".") + fi.suffix().toLower();
-      if (extensions.contains(ext)) {
+      if (isSupportedDropExt(ext)) {
         audioFiles.append(fi.absoluteFilePath());
       }
     }
@@ -3210,11 +3342,56 @@ QVariantList QtBridge::getListeningHistoryGrouped() const {
   return groups;
 }
 
+void QtBridge::setAlbumArtProvider(AlbumArtImageProvider *provider) {
+  m_albumArtProvider = provider;
+}
+
+void QtBridge::setLastTagEditorError(const QString &error) {
+  if (m_lastTagEditorError != error) {
+    m_lastTagEditorError = error;
+    emit lastTagEditorErrorChanged();
+  }
+}
+
+void QtBridge::setCoverArtArchiveEnabled(bool enabled) {
+  if (m_coverArtArchiveEnabled != enabled) {
+    m_coverArtArchiveEnabled = enabled;
+    if (m_coverArtArchiveService) {
+      m_coverArtArchiveService->setEnabled(enabled);
+    }
+    saveSettings();
+    emit coverArtArchiveEnabledChanged();
+  }
+}
+
+void QtBridge::refreshNowPlayingIfAffected(
+    const std::vector<core::Track> &updated) {
+  if (m_currentFilePath.isEmpty()) {
+    return;
+  }
+  const std::string curPath = m_currentFilePath.toStdString();
+  for (const auto &t : updated) {
+    if (t.filePath == curPath) {
+      m_currentTrackTitle = QString::fromStdString(t.title);
+      m_currentArtist = QString::fromStdString(t.artist);
+      m_currentAlbum = QString::fromStdString(t.album);
+      m_currentYear = t.year > 0 ? QString::number(t.year) : QString();
+      m_currentGenre = QString::fromStdString(t.genre);
+      m_currentArtHash = QString::fromStdString(t.artHash);
+      emit playbackChanged();
+      break;
+    }
+  }
+}
+
 bool QtBridge::updateTrackTags(const QString &trackId,
                                const QVariantMap &tags) {
+  setLastTagEditorError(QString());
   auto trackOpt = m_library.getTrackById(trackId.toStdString());
-  if (!trackOpt)
+  if (!trackOpt) {
+    setLastTagEditorError(QStringLiteral("Track not found in library."));
     return false;
+  }
 
   core::Track oldTrack = *trackOpt;
   core::Track newTrack = oldTrack;
@@ -3240,31 +3417,67 @@ bool QtBridge::updateTrackTags(const QString &trackId,
     newTrack.genre = tags["genre"].toString().toStdString();
     tagMap["genre"] = newTrack.genre;
   }
-  if (tags.contains("year") && tags["year"].toInt() > 0) {
-    newTrack.year = static_cast<uint32_t>(tags["year"].toInt());
-    tagMap["year"] = std::to_string(newTrack.year);
+  if (tags.contains("year")) {
+    const int y = tags["year"].toInt();
+    newTrack.year = (y > 0) ? static_cast<uint32_t>(y) : 0u;
+    tagMap["year"] = (newTrack.year > 0) ? std::to_string(newTrack.year) : "";
   }
-  if (tags.contains("trackNumber") && tags["trackNumber"].toInt() > 0) {
-    newTrack.trackNumber = static_cast<uint32_t>(tags["trackNumber"].toInt());
-    tagMap["trackNumber"] = std::to_string(newTrack.trackNumber);
+  if (tags.contains("trackNumber")) {
+    const int trk = tags["trackNumber"].toInt();
+    newTrack.trackNumber = (trk > 0) ? static_cast<uint32_t>(trk) : 0u;
+    tagMap["trackNumber"] =
+        (newTrack.trackNumber > 0) ? std::to_string(newTrack.trackNumber) : "";
   }
-  if (tags.contains("discNumber") && tags["discNumber"].toInt() > 0) {
-    newTrack.discNumber = static_cast<uint32_t>(tags["discNumber"].toInt());
-    tagMap["discNumber"] = std::to_string(newTrack.discNumber);
+  if (tags.contains("discNumber")) {
+    const int disc = tags["discNumber"].toInt();
+    newTrack.discNumber = (disc > 0) ? static_cast<uint32_t>(disc) : 0u;
+    tagMap["discNumber"] =
+        (newTrack.discNumber > 0) ? std::to_string(newTrack.discNumber) : "";
   }
   if (tags.contains("comment")) {
     newTrack.comment = tags["comment"].toString().toStdString();
     tagMap["comment"] = newTrack.comment;
   }
 
-  // Atomic file tag update via TagLib
-  auto *tagLib = dynamic_cast<adapters::TagLibMetadataAdapter *>(
-      &m_library.getMetadataExtractor());
-  if (tagLib && !tagMap.empty()) {
-    tagLib->writeTags(newTrack.filePath, tagMap);
+  if (tagMap.empty()) {
+    return true;
+  }
+
+  const bool isCue = newTrack.isVirtualTrack ||
+                     newTrack.filePath.find("#cue:") != std::string::npos;
+  if (isCue) {
+    // Update external .cue sheet atomically with an app-data original backup;
+    // never overwrite the single-image container audio file's track tags.
+    const std::string cuePath =
+        adapters::CueSheetParser::findCompanionCueFile(newTrack.filePath);
+    if (!cuePath.empty()) {
+      const QString backupDir =
+          QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) +
+          QStringLiteral("/cue_backups");
+      std::string err;
+      if (!adapters::CueSheetParser::updateCueTrackTags(
+              cuePath, newTrack.trackNumber, tagMap, backupDir.toStdString(),
+              &err)) {
+        setLastTagEditorError(QString::fromStdString(err));
+        return false;
+      }
+    }
+  } else {
+    auto *tagLib = dynamic_cast<adapters::TagLibMetadataAdapter *>(
+        &m_library.getMetadataExtractor());
+    if (tagLib) {
+      std::string err;
+      if (!tagLib->writeTags(newTrack.filePath, tagMap, &err)) {
+        setLastTagEditorError(err.empty()
+                                  ? QStringLiteral("Failed to write file tags.")
+                                  : QString::fromStdString(err));
+        return false;
+      }
+    }
   }
 
   m_library.getDatabasePort().saveTrack(newTrack);
+  refreshNowPlayingIfAffected({newTrack});
   m_trackModel->loadAllTracks();
   m_albumModel->reload();
 
@@ -3272,11 +3485,13 @@ bool QtBridge::updateTrackTags(const QString &trackId,
       "Edit Tags: " + QString::fromStdString(newTrack.title),
       [this, oldTrack]() {
         m_library.getDatabasePort().saveTrack(oldTrack);
+        refreshNowPlayingIfAffected({oldTrack});
         m_trackModel->loadAllTracks();
         m_albumModel->reload();
       },
       [this, newTrack]() {
         m_library.getDatabasePort().saveTrack(newTrack);
+        refreshNowPlayingIfAffected({newTrack});
         m_trackModel->loadAllTracks();
         m_albumModel->reload();
       });
@@ -3286,80 +3501,136 @@ bool QtBridge::updateTrackTags(const QString &trackId,
 
 bool QtBridge::updateMultipleTrackTags(const QStringList &trackIds,
                                        const QVariantMap &tags) {
+  setLastTagEditorError(QString());
   if (trackIds.isEmpty())
     return false;
+
   std::vector<core::Track> oldTracks;
   std::vector<core::Track> newTracks;
+  QStringList errors;
+  std::set<std::string> updatedCueAlbums;
   auto *tagLib = dynamic_cast<adapters::TagLibMetadataAdapter *>(
       &m_library.getMetadataExtractor());
+  const QString cueBackupDir =
+      QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) +
+      QStringLiteral("/cue_backups");
 
   for (const auto &id : trackIds) {
     auto opt = m_library.getTrackById(id.toStdString());
-    if (opt) {
-      oldTracks.push_back(*opt);
-      core::Track nt = *opt;
-      std::unordered_map<std::string, std::string> tagMap;
+    if (!opt) {
+      continue;
+    }
+    oldTracks.push_back(*opt);
+    core::Track nt = *opt;
+    std::unordered_map<std::string, std::string> tagMap;
 
-      if (tags.contains("artist") && !tags["artist"].toString().isEmpty()) {
-        nt.artist = tags["artist"].toString().toStdString();
-        tagMap["artist"] = nt.artist;
-      }
-      if (tags.contains("album") && !tags["album"].toString().isEmpty()) {
-        nt.album = tags["album"].toString().toStdString();
-        tagMap["album"] = nt.album;
-      }
-      if (tags.contains("albumArtist") &&
-          !tags["albumArtist"].toString().isEmpty()) {
-        nt.albumArtist = tags["albumArtist"].toString().toStdString();
-        tagMap["albumArtist"] = nt.albumArtist;
-      }
-      if (tags.contains("genre") && !tags["genre"].toString().isEmpty()) {
-        nt.genre = tags["genre"].toString().toStdString();
-        tagMap["genre"] = nt.genre;
-      }
-      if (tags.contains("year") && tags["year"].toInt() > 0) {
-        nt.year = static_cast<uint32_t>(tags["year"].toInt());
-        tagMap["year"] = std::to_string(nt.year);
-      }
-      if (tags.contains("discNumber") && tags["discNumber"].toInt() > 0) {
-        nt.discNumber = static_cast<uint32_t>(tags["discNumber"].toInt());
-        tagMap["discNumber"] = std::to_string(nt.discNumber);
-      }
-      if (tags.contains("comment") && !tags["comment"].toString().isEmpty()) {
-        nt.comment = tags["comment"].toString().toStdString();
-        tagMap["comment"] = nt.comment;
-      }
+    if (tags.contains("artist")) {
+      nt.artist = tags["artist"].toString().toStdString();
+      tagMap["artist"] = nt.artist;
+    }
+    if (tags.contains("album")) {
+      nt.album = tags["album"].toString().toStdString();
+      tagMap["album"] = nt.album;
+    }
+    if (tags.contains("albumArtist")) {
+      nt.albumArtist = tags["albumArtist"].toString().toStdString();
+      tagMap["albumArtist"] = nt.albumArtist;
+    }
+    if (tags.contains("genre")) {
+      nt.genre = tags["genre"].toString().toStdString();
+      tagMap["genre"] = nt.genre;
+    }
+    if (tags.contains("year")) {
+      const int y = tags["year"].toInt();
+      nt.year = (y > 0) ? static_cast<uint32_t>(y) : 0u;
+      tagMap["year"] = (nt.year > 0) ? std::to_string(nt.year) : "";
+    }
+    if (tags.contains("discNumber")) {
+      const int d = tags["discNumber"].toInt();
+      nt.discNumber = (d > 0) ? static_cast<uint32_t>(d) : 0u;
+      tagMap["discNumber"] = (nt.discNumber > 0) ? std::to_string(nt.discNumber) : "";
+    }
+    if (tags.contains("comment")) {
+      nt.comment = tags["comment"].toString().toStdString();
+      tagMap["comment"] = nt.comment;
+    }
 
-      if (tagLib && !tagMap.empty()) {
-        tagLib->writeTags(nt.filePath, tagMap);
-      }
+    if (tagMap.empty()) {
+      continue;
+    }
 
+    const bool isCue =
+        nt.isVirtualTrack || nt.filePath.find("#cue:") != std::string::npos;
+    bool fileOk = true;
+    if (isCue) {
+      const std::string cuePath =
+          adapters::CueSheetParser::findCompanionCueFile(nt.filePath);
+      if (!cuePath.empty()) {
+        std::unordered_map<std::string, std::string> cueTags = tagMap;
+        // Write album-level CUE fields once per sheet in a batch
+        if (updatedCueAlbums.count(cuePath) > 0) {
+          cueTags.erase("album");
+          cueTags.erase("albumArtist");
+          cueTags.erase("genre");
+          cueTags.erase("year");
+          cueTags.erase("discNumber");
+        } else {
+          updatedCueAlbums.insert(cuePath);
+        }
+        if (!cueTags.empty()) {
+          std::string err;
+          if (!adapters::CueSheetParser::updateCueTrackTags(
+                  cuePath, nt.trackNumber, cueTags, cueBackupDir.toStdString(),
+                  &err)) {
+            fileOk = false;
+            errors.append(QString::fromStdString(err));
+          }
+        }
+      }
+    } else if (tagLib) {
+      std::string err;
+      if (!tagLib->writeTags(nt.filePath, tagMap, &err)) {
+        fileOk = false;
+        errors.append(QString::fromStdString(err));
+      }
+    }
+
+    if (fileOk) {
       newTracks.push_back(nt);
       m_library.getDatabasePort().saveTrack(nt);
     }
   }
 
-  m_trackModel->loadAllTracks();
-  m_albumModel->reload();
+  if (!newTracks.empty()) {
+    refreshNowPlayingIfAffected(newTracks);
+    m_trackModel->loadAllTracks();
+    m_albumModel->reload();
 
-  pushUndoCommand(
-      QString("Edit Tags (%1 tracks)").arg(newTracks.size()),
-      [this, oldTracks]() {
-        for (const auto &t : oldTracks) {
-          m_library.getDatabasePort().saveTrack(t);
-        }
-        m_trackModel->loadAllTracks();
-        m_albumModel->reload();
-      },
-      [this, newTracks]() {
-        for (const auto &t : newTracks) {
-          m_library.getDatabasePort().saveTrack(t);
-        }
-        m_trackModel->loadAllTracks();
-        m_albumModel->reload();
-      });
+    pushUndoCommand(
+        QString("Edit Tags (%1 tracks)").arg(newTracks.size()),
+        [this, oldTracks]() {
+          for (const auto &t : oldTracks) {
+            m_library.getDatabasePort().saveTrack(t);
+          }
+          refreshNowPlayingIfAffected(oldTracks);
+          m_trackModel->loadAllTracks();
+          m_albumModel->reload();
+        },
+        [this, newTracks]() {
+          for (const auto &t : newTracks) {
+            m_library.getDatabasePort().saveTrack(t);
+          }
+          refreshNowPlayingIfAffected(newTracks);
+          m_trackModel->loadAllTracks();
+          m_albumModel->reload();
+        });
+  }
 
-  return true;
+  if (!errors.isEmpty()) {
+    setLastTagEditorError(errors.first());
+    return false;
+  }
+  return !newTracks.empty();
 }
 
 void QtBridge::deleteSelectedTracks(const QStringList &trackIds) {
@@ -3443,51 +3714,94 @@ QVariantMap QtBridge::getSharedTrackTags(const QStringList &trackIds) const {
   if (tracks.empty())
     return map;
 
-  auto getCommonString = [&](auto memberPtr) -> QString {
+  auto isSameString = [&](auto memberPtr) -> bool {
     const std::string &first = tracks[0].*memberPtr;
     for (size_t i = 1; i < tracks.size(); ++i) {
       if ((tracks[i].*memberPtr) != first)
-        return QStringLiteral("<multiple values>");
+        return false;
     }
-    return QString::fromStdString(first);
+    return true;
   };
-
-  auto getCommonUint = [&](auto memberPtr) -> QString {
+  auto isSameUint = [&](auto memberPtr) -> bool {
     uint32_t first = tracks[0].*memberPtr;
     for (size_t i = 1; i < tracks.size(); ++i) {
       if ((tracks[i].*memberPtr) != first)
-        return QStringLiteral("<multiple values>");
+        return false;
     }
-    return first > 0 ? QString::number(first) : QString();
+    return true;
   };
 
   map["title"] = tracks.size() == 1 ? QString::fromStdString(tracks[0].title)
-                                    : QStringLiteral("<multiple values>");
-  map["artist"] = getCommonString(&core::Track::artist);
-  map["album"] = getCommonString(&core::Track::album);
-  map["albumArtist"] = getCommonString(&core::Track::albumArtist);
-  map["genre"] = getCommonString(&core::Track::genre);
-  map["year"] = getCommonUint(&core::Track::year);
+                                    : QString();
+  map["sameArtist"] = isSameString(&core::Track::artist);
+  map["artist"] =
+      map["sameArtist"].toBool() ? QString::fromStdString(tracks[0].artist) : QString();
+  map["sameAlbum"] = isSameString(&core::Track::album);
+  map["album"] =
+      map["sameAlbum"].toBool() ? QString::fromStdString(tracks[0].album) : QString();
+  map["sameAlbumArtist"] = isSameString(&core::Track::albumArtist);
+  map["albumArtist"] = map["sameAlbumArtist"].toBool()
+                           ? QString::fromStdString(tracks[0].albumArtist)
+                           : QString();
+  map["sameGenre"] = isSameString(&core::Track::genre);
+  map["genre"] =
+      map["sameGenre"].toBool() ? QString::fromStdString(tracks[0].genre) : QString();
+  map["sameYear"] = isSameUint(&core::Track::year);
+  map["year"] = (map["sameYear"].toBool() && tracks[0].year > 0)
+                    ? QString::number(tracks[0].year)
+                    : QString();
   map["trackNumber"] =
-      tracks.size() == 1
-          ? (tracks[0].trackNumber > 0 ? QString::number(tracks[0].trackNumber)
-                                       : QString())
-          : QStringLiteral("<multiple values>");
-  map["discNumber"] = getCommonUint(&core::Track::discNumber);
-  map["comment"] = getCommonString(&core::Track::comment);
-  map["artUrl"] =
-      tracks.size() == 1
-          ? ("image://albumart/" + QString::fromStdString(tracks[0].filePath))
+      (tracks.size() == 1 && tracks[0].trackNumber > 0)
+          ? QString::number(tracks[0].trackNumber)
           : QString();
+  map["sameDiscNumber"] = isSameUint(&core::Track::discNumber);
+  map["discNumber"] = (map["sameDiscNumber"].toBool() && tracks[0].discNumber > 0)
+                          ? QString::number(tracks[0].discNumber)
+                          : QString();
+  map["sameComment"] = isSameString(&core::Track::comment);
+  map["comment"] = map["sameComment"].toBool()
+                       ? QString::fromStdString(tracks[0].comment)
+                       : QString();
 
+  // Provide shared artHash for both single and batch selection
+  QString sharedArtHash;
+  const bool sameArt = isSameString(&core::Track::artHash);
+  if (sameArt && !tracks[0].artHash.empty()) {
+    sharedArtHash = QString::fromStdString(tracks[0].artHash);
+  }
+  map["artHash"] = sharedArtHash;
+  map["artUrl"] =
+      !sharedArtHash.isEmpty()
+          ? ("image://albumart/" + sharedArtHash)
+          : (tracks.size() == 1
+                 ? ("image://albumart/" +
+                    QString::fromStdString(tracks[0].filePath))
+                 : QString());
+
+  bool anyCue = false;
+  bool hasExternalCue = false;
+  for (const auto &t : tracks) {
+    if (t.isVirtualTrack || t.filePath.find("#cue:") != std::string::npos) {
+      anyCue = true;
+      if (!adapters::CueSheetParser::findCompanionCueFile(t.filePath).empty()) {
+        hasExternalCue = true;
+      }
+    }
+  }
+  map["isVirtualTrack"] = anyCue;
+  map["hasExternalCue"] = hasExternalCue;
+  map["filePath"] = QString::fromStdString(tracks[0].filePath);
   return map;
 }
 
 bool QtBridge::extractCoverArtToFile(const QString &trackId,
                                      const QString &targetFilePath) {
+  setLastTagEditorError(QString());
   auto trk = m_library.getTrackById(trackId.toStdString());
-  if (!trk || trk->filePath.empty() || targetFilePath.isEmpty())
+  if (!trk || trk->filePath.empty() || targetFilePath.isEmpty()) {
+    setLastTagEditorError(QStringLiteral("No artwork available to export."));
     return false;
+  }
 
   QString target = targetFilePath;
   if (target.startsWith("file://")) {
@@ -3495,78 +3809,447 @@ bool QtBridge::extractCoverArtToFile(const QString &trackId,
   }
 
   auto artOpt = m_library.getMetadataExtractor().extractArtwork(trk->filePath);
-  if (!artOpt || artOpt->data.empty())
+  if (!artOpt || artOpt->data.empty()) {
+    setLastTagEditorError(QStringLiteral("No artwork found for this track."));
     return false;
+  }
+
+  if (QFileInfo(target).suffix().isEmpty()) {
+    const std::string mime = adapters::TagLibMetadataAdapter::detectMimeType(
+        artOpt->data.data(), artOpt->data.size());
+    target += (mime == "image/png") ? QStringLiteral(".png")
+                                    : QStringLiteral(".jpg");
+  }
 
   QFile file(target);
-  if (!file.open(QIODevice::WriteOnly))
+  if (!file.open(QIODevice::WriteOnly)) {
+    setLastTagEditorError(
+        QStringLiteral("Failed to save exported image: %1")
+            .arg(file.errorString()));
     return false;
-  file.write(reinterpret_cast<const char *>(artOpt->data.data()),
-             static_cast<qint64>(artOpt->data.size()));
+  }
+  const qint64 written = file.write(
+      reinterpret_cast<const char *>(artOpt->data.data()),
+      static_cast<qint64>(artOpt->data.size()));
   file.close();
+  if (written != static_cast<qint64>(artOpt->data.size())) {
+    setLastTagEditorError(QStringLiteral("Failed to write full image file."));
+    return false;
+  }
   return true;
+}
+
+bool QtBridge::clipboardHasImage() const {
+  const QClipboard *cb = QGuiApplication::clipboard();
+  if (!cb || !cb->mimeData()) {
+    return false;
+  }
+  const QMimeData *md = cb->mimeData();
+  if (md->hasImage()) {
+    return true;
+  }
+  if (md->hasUrls()) {
+    for (const auto &url : md->urls()) {
+      if (url.isLocalFile()) {
+        const QString ext = QFileInfo(url.toLocalFile()).suffix().toLower();
+        if (ext == "jpg" || ext == "jpeg" || ext == "png" || ext == "webp" ||
+            ext == "gif" || ext == "bmp") {
+          return true;
+        }
+      }
+    }
+  }
+  if (md->hasText()) {
+    QString text = md->text().trimmed();
+    if (text.startsWith("file://")) {
+      text = QUrl(text).toLocalFile();
+    }
+    if (QFile::exists(text)) {
+      const QString ext = QFileInfo(text).suffix().toLower();
+      return (ext == "jpg" || ext == "jpeg" || ext == "png" || ext == "webp" ||
+              ext == "gif" || ext == "bmp");
+    }
+  }
+  return false;
+}
+
+bool QtBridge::pasteCoverArtFromClipboard(const QStringList &trackIds) {
+  setLastTagEditorError(QString());
+  if (trackIds.isEmpty()) {
+    setLastTagEditorError(QStringLiteral("No tracks selected."));
+    return false;
+  }
+  const QClipboard *cb = QGuiApplication::clipboard();
+  if (!cb || !cb->mimeData()) {
+    setLastTagEditorError(QStringLiteral("Clipboard is empty."));
+    return false;
+  }
+  const QMimeData *md = cb->mimeData();
+
+  if (md->hasImage()) {
+    const QImage img = qvariant_cast<QImage>(md->imageData());
+    if (!img.isNull()) {
+      QByteArray bytes;
+      QBuffer buf(&bytes);
+      buf.open(QIODevice::WriteOnly);
+      const bool hasAlpha = img.hasAlphaChannel();
+      if (hasAlpha) {
+        img.save(&buf, "PNG");
+        return applyCoverArtBytes(trackIds, bytes, QStringLiteral("image/png"));
+      } else {
+        img.save(&buf, "JPEG", 92);
+        return applyCoverArtBytes(trackIds, bytes, QStringLiteral("image/jpeg"));
+      }
+    }
+  }
+
+  if (md->hasUrls()) {
+    for (const auto &url : md->urls()) {
+      if (url.isLocalFile()) {
+        return replaceCoverArtFromFile(trackIds, url.toLocalFile());
+      }
+    }
+  }
+
+  if (md->hasText()) {
+    QString text = md->text().trimmed();
+    if (text.startsWith("file://")) {
+      text = QUrl(text).toLocalFile();
+    }
+    if (QFile::exists(text)) {
+      return replaceCoverArtFromFile(trackIds, text);
+    }
+  }
+
+  setLastTagEditorError(
+      QStringLiteral("Clipboard does not contain an image or local image file."));
+  return false;
+}
+
+bool QtBridge::applyCoverArtBytes(const QStringList &trackIds,
+                                  const QByteArray &rawBytes,
+                                  const QString & /*mimeType*/) {
+  setLastTagEditorError(QString());
+  if (trackIds.isEmpty() || rawBytes.isEmpty()) {
+    setLastTagEditorError(QStringLiteral("Image data or track selection is empty."));
+    return false;
+  }
+
+  auto *tagLib = dynamic_cast<adapters::TagLibMetadataAdapter *>(
+      &m_library.getMetadataExtractor());
+  if (!tagLib) {
+    setLastTagEditorError(QStringLiteral("Metadata adapter unavailable."));
+    return false;
+  }
+
+  const std::vector<uint8_t> origData(rawBytes.begin(), rawBytes.end());
+  const std::string origMime = adapters::TagLibMetadataAdapter::detectMimeType(
+      origData.data(), origData.size());
+
+  // Lazy MP4-compatible transcode (JPEG/PNG) if source is WebP
+  std::vector<uint8_t> mp4SafeData;
+  std::string mp4SafeMime;
+  auto ensureMp4Safe = [&]() -> bool {
+    if (origMime == "image/jpeg" || origMime == "image/png" ||
+        origMime == "image/gif" || origMime == "image/bmp") {
+      mp4SafeData = origData;
+      mp4SafeMime = origMime;
+      return true;
+    }
+    QImage img;
+    if (!img.loadFromData(rawBytes)) {
+      return false;
+    }
+    QByteArray converted;
+    QBuffer buf(&converted);
+    buf.open(QIODevice::WriteOnly);
+    if (img.hasAlphaChannel()) {
+      img.save(&buf, "PNG");
+      mp4SafeMime = "image/png";
+    } else {
+      img.save(&buf, "JPEG", 92);
+      mp4SafeMime = "image/jpeg";
+    }
+    mp4SafeData.assign(converted.begin(), converted.end());
+    return !mp4SafeData.empty();
+  };
+
+  // Deduplicate underlying container files (critical for CUE virtual tracks)
+  std::set<std::string> processedContainers;
+  std::unordered_map<std::string, std::string> containerToHash;
+  std::unordered_map<std::string, std::string> containerToMime;
+  QStringList invalidateKeys;
+  QString firstError;
+  bool anyOk = false;
+
+  for (const auto &id : trackIds) {
+    auto trk = m_library.getTrackById(id.toStdString());
+    if (!trk || trk->filePath.empty()) {
+      continue;
+    }
+    const std::string containerPath =
+        adapters::TagLibMetadataAdapter::stripCueSuffix(trk->filePath);
+    if (processedContainers.count(containerPath) > 0) {
+      continue;
+    }
+    processedContainers.insert(containerPath);
+
+    const QString ext =
+        QFileInfo(QString::fromStdString(containerPath)).suffix().toLower();
+    const bool isMp4 = (ext == "m4a" || ext == "mp4" || ext == "alac" ||
+                        ext == "m4b" || ext == "m4r");
+    const std::vector<uint8_t> *useData = &origData;
+    const std::string *useMime = &origMime;
+    if (isMp4 && origMime == "image/webp") {
+      if (!ensureMp4Safe()) {
+        if (firstError.isEmpty()) {
+          firstError = QStringLiteral("Failed to convert WebP artwork for MP4/M4A.");
+        }
+        continue;
+      }
+      useData = &mp4SafeData;
+      useMime = &mp4SafeMime;
+    }
+
+    std::string err;
+    if (!tagLib->writeCoverArt(containerPath, *useData, *useMime, &err)) {
+      if (firstError.isEmpty()) {
+        firstError = err.empty()
+                         ? QStringLiteral("Failed to embed artwork.")
+                         : QString::fromStdString(err);
+      }
+      continue;
+    }
+
+    const std::string newHash =
+        adapters::TagLibMetadataAdapter::computeHash(useData->data(),
+                                                     useData->size());
+    containerToHash[containerPath] = newHash;
+    containerToMime[containerPath] = *useMime;
+    if (m_albumArtProvider) {
+      const QByteArray bytesToStore(
+          reinterpret_cast<const char *>(useData->data()),
+          static_cast<qsizetype>(useData->size()));
+      m_albumArtProvider->storeArtwork(QString::fromStdString(newHash),
+                                       bytesToStore,
+                                       QString::fromStdString(*useMime));
+    }
+    anyOk = true;
+  }
+
+  // Update artHash for all target tracks AND sibling CUE virtual tracks sharing
+  // any modified container file.
+  std::vector<core::Track> updatedTracks;
+  if (!containerToHash.empty()) {
+    const auto allTracks = m_library.getDatabasePort().getAllTracks();
+    for (auto t : allTracks) {
+      const std::string basePath =
+          adapters::TagLibMetadataAdapter::stripCueSuffix(t.filePath);
+      auto it = containerToHash.find(basePath);
+      if (it == containerToHash.end()) {
+        continue;
+      }
+      if (!t.artHash.empty()) {
+        invalidateKeys.append(QString::fromStdString(t.artHash));
+      }
+      invalidateKeys.append(QString::fromStdString(t.filePath));
+      invalidateKeys.append(QString::fromStdString(basePath));
+      invalidateKeys.append(
+          QStringLiteral("alb_%1_%2").arg(
+              QString::fromStdString(t.album),
+              QString::fromStdString(t.albumArtist.empty() ? t.artist
+                                                           : t.albumArtist)));
+      t.artHash = it->second;
+      updatedTracks.push_back(t);
+    }
+    if (!updatedTracks.empty()) {
+      m_library.getDatabasePort().saveTracks(updatedTracks);
+    }
+  }
+
+  if (m_albumArtProvider) {
+    m_albumArtProvider->clearCache();
+    invalidateKeys.removeDuplicates();
+    m_albumArtProvider->invalidateKeys(invalidateKeys);
+    // Re-store the new artwork hash(es) after invalidation in case old == new
+    for (const auto &[container, newHash] : containerToHash) {
+      const std::string mime = containerToMime[container];
+      const auto &bytesVec =
+          (mime == mp4SafeMime && !mp4SafeData.empty()) ? mp4SafeData : origData;
+      m_albumArtProvider->storeArtwork(
+          QString::fromStdString(newHash),
+          QByteArray(reinterpret_cast<const char *>(bytesVec.data()),
+                     static_cast<qsizetype>(bytesVec.size())),
+          QString::fromStdString(mime));
+    }
+  }
+
+  if (!updatedTracks.empty()) {
+    refreshNowPlayingIfAffected(updatedTracks);
+  }
+  ++m_artRevision;
+  emit artRevisionChanged();
+  m_trackModel->loadAllTracks();
+  m_albumModel->reload();
+  emit ratingsChanged();
+  emit playbackChanged();
+
+  if (!firstError.isEmpty()) {
+    setLastTagEditorError(firstError);
+    return false;
+  }
+  return anyOk;
 }
 
 bool QtBridge::replaceCoverArtFromFile(const QStringList &trackIds,
                                        const QString &imageFilePath) {
+  setLastTagEditorError(QString());
   QString cleanPath = imageFilePath;
   if (cleanPath.startsWith("file://")) {
     cleanPath = QUrl(cleanPath).toLocalFile();
   }
   QFile file(cleanPath);
-  if (!file.open(QIODevice::ReadOnly))
+  if (!file.open(QIODevice::ReadOnly)) {
+    setLastTagEditorError(
+        QStringLiteral("Failed to open image file: %1").arg(file.errorString()));
     return false;
-  QByteArray bytes = file.readAll();
+  }
+  const QByteArray bytes = file.readAll();
   file.close();
-  if (bytes.isEmpty())
+  if (bytes.isEmpty()) {
+    setLastTagEditorError(QStringLiteral("Selected image file is empty."));
     return false;
-
-  std::vector<uint8_t> data(bytes.begin(), bytes.end());
-  std::string mime =
-      adapters::TagLibMetadataAdapter::detectMimeType(data.data(), data.size());
-  auto *tagLib = dynamic_cast<adapters::TagLibMetadataAdapter *>(
-      &m_library.getMetadataExtractor());
-  if (!tagLib)
-    return false;
-
-  bool allOk = true;
-  for (const auto &id : trackIds) {
-    auto trk = m_library.getTrackById(id.toStdString());
-    if (trk && !trk->filePath.empty()) {
-      if (!tagLib->writeCoverArt(trk->filePath, data, mime)) {
-        allOk = false;
-      }
-    }
   }
 
-  clearArtCache();
-  m_trackModel->loadAllTracks();
-  m_albumModel->reload();
-  emit ratingsChanged();
-  return allOk;
+  const std::string mime = adapters::TagLibMetadataAdapter::detectMimeType(
+      reinterpret_cast<const uint8_t *>(bytes.constData()),
+      static_cast<size_t>(bytes.size()));
+  return applyCoverArtBytes(trackIds, bytes, QString::fromStdString(mime));
 }
 
 bool QtBridge::removeCoverArtFromTracks(const QStringList &trackIds) {
+  setLastTagEditorError(QString());
   auto *tagLib = dynamic_cast<adapters::TagLibMetadataAdapter *>(
       &m_library.getMetadataExtractor());
-  if (!tagLib)
+  if (!tagLib) {
+    setLastTagEditorError(QStringLiteral("Metadata adapter unavailable."));
     return false;
+  }
 
-  bool allOk = true;
+  std::set<std::string> processedContainers;
+  std::set<std::string> clearedContainers;
+  QString firstError;
+  bool anyOk = false;
+
   for (const auto &id : trackIds) {
     auto trk = m_library.getTrackById(id.toStdString());
-    if (trk && !trk->filePath.empty()) {
-      if (!tagLib->removeCoverArt(trk->filePath)) {
-        allOk = false;
+    if (!trk || trk->filePath.empty()) {
+      continue;
+    }
+    const std::string containerPath =
+        adapters::TagLibMetadataAdapter::stripCueSuffix(trk->filePath);
+    if (processedContainers.count(containerPath) > 0) {
+      continue;
+    }
+    processedContainers.insert(containerPath);
+
+    std::string err;
+    if (!tagLib->removeCoverArt(containerPath, &err)) {
+      if (firstError.isEmpty()) {
+        firstError = err.empty()
+                         ? QStringLiteral("Failed to remove artwork.")
+                         : QString::fromStdString(err);
       }
+      continue;
+    }
+    clearedContainers.insert(containerPath);
+    anyOk = true;
+  }
+
+  std::vector<core::Track> updatedTracks;
+  QStringList invalidateKeys;
+  if (!clearedContainers.empty()) {
+    const auto allTracks = m_library.getDatabasePort().getAllTracks();
+    for (auto t : allTracks) {
+      const std::string basePath =
+          adapters::TagLibMetadataAdapter::stripCueSuffix(t.filePath);
+      if (clearedContainers.count(basePath) == 0) {
+        continue;
+      }
+      if (!t.artHash.empty()) {
+        invalidateKeys.append(QString::fromStdString(t.artHash));
+      }
+      invalidateKeys.append(QString::fromStdString(t.filePath));
+      invalidateKeys.append(QString::fromStdString(basePath));
+      invalidateKeys.append(
+          QStringLiteral("alb_%1_%2").arg(
+              QString::fromStdString(t.album),
+              QString::fromStdString(t.albumArtist.empty() ? t.artist
+                                                           : t.albumArtist)));
+      t.artHash.clear();
+      updatedTracks.push_back(t);
+    }
+    if (!updatedTracks.empty()) {
+      m_library.getDatabasePort().saveTracks(updatedTracks);
     }
   }
 
-  clearArtCache();
+  if (m_albumArtProvider) {
+    m_albumArtProvider->clearCache();
+    invalidateKeys.removeDuplicates();
+    m_albumArtProvider->invalidateKeys(invalidateKeys);
+  }
+  if (!updatedTracks.empty()) {
+    refreshNowPlayingIfAffected(updatedTracks);
+  }
+  ++m_artRevision;
+  emit artRevisionChanged();
   m_trackModel->loadAllTracks();
   m_albumModel->reload();
   emit ratingsChanged();
-  return allOk;
+  emit playbackChanged();
+
+  if (!firstError.isEmpty()) {
+    setLastTagEditorError(firstError);
+    return false;
+  }
+  return anyOk;
+}
+
+void QtBridge::searchCoverArtArchive(const QString &artist,
+                                     const QString &album,
+                                     const QString &title) {
+  if (!m_coverArtArchiveService) {
+    emit coverArtSearchFailed(QStringLiteral("Cover art search service unavailable."));
+    return;
+  }
+  m_coverArtArchiveService->searchReleases(artist, album, title);
+}
+
+void QtBridge::downloadCoverArtArchive(const QString &mbid) {
+  if (!m_coverArtArchiveService) {
+    emit coverArtArchiveDownloadFailed(
+        mbid, QStringLiteral("Cover art search service unavailable."));
+    return;
+  }
+  m_coverArtArchiveService->downloadFullArtwork(mbid);
+}
+
+void QtBridge::cancelCoverArtArchiveSearch() {
+  if (m_coverArtArchiveService) {
+    m_coverArtArchiveService->cancel();
+  }
+}
+
+bool QtBridge::applyCoverArtArchiveToTracks(const QStringList &trackIds,
+                                            const QString &mbid) {
+  if (m_pendingArchiveMbid != mbid || m_pendingArchiveBytes.isEmpty()) {
+    setLastTagEditorError(
+        QStringLiteral("Selected cover art has not finished downloading yet."));
+    return false;
+  }
+  return applyCoverArtBytes(trackIds, m_pendingArchiveBytes,
+                            m_pendingArchiveMime);
 }
 
 void QtBridge::setTracksRating(const QStringList &trackIds, int rating) {
@@ -3902,21 +4585,66 @@ void QtBridge::setAutoScanOnStartup(bool enable) {
   }
 }
 
+QStringList QtBridge::availableFormatFilterGroups() const {
+  QStringList list;
+  const auto groups = adapters::SupportedAudioFormats::allFormatFilterGroups();
+  list.reserve(static_cast<qsizetype>(groups.size()));
+  for (const auto &g : groups) {
+    list.append(QString::fromStdString(g));
+  }
+  return list;
+}
+
+QStringList QtBridge::audioFileNameFilters() const {
+  QStringList patterns;
+  const auto exts =
+      adapters::SupportedAudioFormats::allSupportedExtensions(false);
+  patterns.reserve(static_cast<qsizetype>(exts.size()));
+  for (const auto &ext : exts) {
+    patterns.append(QStringLiteral("*.") + QString::fromStdString(ext));
+  }
+  return {QStringLiteral("Audio files (") + patterns.join(QLatin1Char(' ')) +
+              QStringLiteral(")"),
+          QStringLiteral("All files (*)")};
+}
+
+void QtBridge::syncMetadataFilterGroups() {
+  if (auto *adapter = dynamic_cast<adapters::TagLibMetadataAdapter *>(
+          &m_library.getMetadataExtractor())) {
+    std::vector<std::string> groups;
+    if (m_formatFilters.isEmpty()) {
+      groups.push_back("__none__");
+    } else {
+      groups.reserve(static_cast<size_t>(m_formatFilters.size()));
+      for (const QString &f : m_formatFilters) {
+        groups.push_back(f.toStdString());
+      }
+    }
+    adapter->setAllowedFilterGroups(groups);
+  }
+}
+
 void QtBridge::setFormatFilters(const QStringList &formats) {
   if (m_formatFilters != formats) {
     m_formatFilters = formats;
+    syncMetadataFilterGroups();
     saveSettings();
+    emit librarySettingsChanged();
   }
 }
 
 void QtBridge::setFormatFilterEnabled(const QString &format, bool enabled) {
   if (enabled && !m_formatFilters.contains(format, Qt::CaseInsensitive)) {
     m_formatFilters.append(format);
+    syncMetadataFilterGroups();
     saveSettings();
+    emit librarySettingsChanged();
   } else if (!enabled &&
              m_formatFilters.contains(format, Qt::CaseInsensitive)) {
     m_formatFilters.removeAll(format);
+    syncMetadataFilterGroups();
     saveSettings();
+    emit librarySettingsChanged();
   }
 }
 
@@ -4363,6 +5091,9 @@ QString QtBridge::channelFullName(int index) const {
 void QtBridge::openChannelMatrix() { emit openChannelMatrixRequested(); }
 
 void QtBridge::clearArtCache() {
+  if (m_albumArtProvider) {
+    m_albumArtProvider->clearCache();
+  }
   QString coversDir =
       QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) +
       "/covers";
@@ -4371,6 +5102,9 @@ void QtBridge::clearArtCache() {
     dir.removeRecursively();
     dir.mkpath(".");
   }
+  ++m_artRevision;
+  emit artRevisionChanged();
+  emit playbackChanged();
 }
 
 void QtBridge::checkForUpdates() {
@@ -4649,54 +5383,6 @@ void QtBridge::showToast(const QString &message, const QString &type) {
   emit toastRequested(message, type);
 }
 
-void QtBridge::setLastfmEnabled(bool enable) {
-  if (m_lastfmEnabled != enable) {
-    m_lastfmEnabled = enable;
-    saveSettings();
-    emit metadataSettingsChanged();
-  }
-}
-
-void QtBridge::setLastfmUsername(const QString &user) {
-  if (m_lastfmUsername != user) {
-    m_lastfmUsername = user;
-    saveSettings();
-    emit metadataSettingsChanged();
-  }
-}
-
-void QtBridge::setLastfmSessionKey(const QString &key) {
-  if (m_lastfmSessionKey != key) {
-    m_lastfmSessionKey = key;
-    saveSettings();
-    emit metadataSettingsChanged();
-  }
-}
-
-void QtBridge::setListenbrainzEnabled(bool enable) {
-  if (m_listenbrainzEnabled != enable) {
-    m_listenbrainzEnabled = enable;
-    saveSettings();
-    emit metadataSettingsChanged();
-  }
-}
-
-void QtBridge::setListenbrainzToken(const QString &token) {
-  if (m_listenbrainzToken != token) {
-    m_listenbrainzToken = token;
-    saveSettings();
-    emit metadataSettingsChanged();
-  }
-}
-
-void QtBridge::setListenbrainzApiUrl(const QString &url) {
-  if (m_listenbrainzApiUrl != url) {
-    m_listenbrainzApiUrl = url;
-    saveSettings();
-    emit metadataSettingsChanged();
-  }
-}
-
 void QtBridge::setScrobbleThresholdPercent(int percent) {
   if (m_scrobbleThresholdPercent != percent) {
     m_scrobbleThresholdPercent = percent;
@@ -4708,14 +5394,6 @@ void QtBridge::setScrobbleThresholdPercent(int percent) {
 void QtBridge::setScrobbleThresholdTimeSec(int sec) {
   if (m_scrobbleThresholdTimeSec != sec) {
     m_scrobbleThresholdTimeSec = sec;
-    saveSettings();
-    emit metadataSettingsChanged();
-  }
-}
-
-void QtBridge::setOfflineScrobbleCache(bool enable) {
-  if (m_offlineScrobbleCache != enable) {
-    m_offlineScrobbleCache = enable;
     saveSettings();
     emit metadataSettingsChanged();
   }
@@ -4830,13 +5508,9 @@ void QtBridge::exportDiagnosticsReport(const QString &targetFilePath) {
     out << "Auto-scan on Startup: "
         << (m_autoScanOnStartup ? "Enabled" : "Disabled") << "\n\n";
 
-    out << "[Scrobbling & Services]\n";
-    out << "Last.fm Scrobbling: " << (m_lastfmEnabled ? "Enabled" : "Disabled")
-        << " (User: " << m_lastfmUsername << ")\n";
-    out << "ListenBrainz Scrobbling: "
-        << (m_listenbrainzEnabled ? "Enabled" : "Disabled") << "\n";
-    out << "Offline Scrobble Cache: "
-        << (m_offlineScrobbleCache ? "Enabled" : "Disabled") << "\n";
+    out << "[Metadata & Lyrics]\n";
+    out << "Scrobble Threshold: " << m_scrobbleThresholdPercent << "% / "
+        << m_scrobbleThresholdTimeSec << "s\n";
     out << "Lyrics Provider Order: " << m_lyricsProviderOrder << "\n";
     out << "Auto-fetch Lyrics: " << (m_autoFetchLyrics ? "Enabled" : "Disabled")
         << "\n\n";
@@ -4897,8 +5571,8 @@ void QtBridge::resetAllSettingsToDefaults() {
   m_monitoredFolders.clear();
   m_filesystemWatcher = true;
   m_autoScanOnStartup = false;
-  m_formatFilters = {"FLAC", "WAV", "ALAC", "AIFF", "DSD (DSF/DFF)",
-                     "MP3",  "AAC", "M4A",  "OGG",  "OPUS"};
+  m_formatFilters = availableFormatFilterGroups();
+  syncMetadataFilterGroups();
   m_excludeFolders =
       ".*, node_modules, temp, @eaDir, System Volume Information";
   m_artworkPriority = "Embedded Tags First";
@@ -4947,16 +5621,9 @@ void QtBridge::resetAllSettingsToDefaults() {
     hk.currentSequence = hk.defaultSequence;
   }
 
-  // Metadata & Scrobbling defaults
-  m_lastfmEnabled = false;
-  m_lastfmUsername = "";
-  m_lastfmSessionKey = "";
-  m_listenbrainzEnabled = false;
-  m_listenbrainzToken = "";
-  m_listenbrainzApiUrl = "https://api.listenbrainz.org/1/";
+  // Metadata & Play Threshold defaults
   m_scrobbleThresholdPercent = 50;
   m_scrobbleThresholdTimeSec = 240;
-  m_offlineScrobbleCache = true;
   m_lyricsProviderOrder = "Local .lrc sidecar first";
   m_autoFetchLyrics = true;
 
@@ -5706,17 +6373,7 @@ void QtBridge::loadLyricsForTrack(const QString &filePath) {
     return;
   }
 
-  // Try dynamic plugin lyrics provider (Issue #29)
-  if (m_pluginManager) {
-    std::string pluginLyrics = m_pluginManager->routeFetchLyrics(
-        m_currentArtist.toStdString(), m_currentTrackTitle.toStdString());
-    if (!pluginLyrics.empty()) {
-      parseLrcContent(QString::fromUtf8(pluginLyrics.c_str()));
-      return;
-    }
-  }
-
-  // No lyrics found
+  // Clear lyrics while checking async plugin providers
   m_hasLyrics = false;
   m_isLyricsSynchronized = false;
   m_currentLyrics = "";
@@ -5725,6 +6382,38 @@ void QtBridge::loadLyricsForTrack(const QString &filePath) {
   m_activeLyricIndex = -1;
   emit lyricsChanged();
   emit activeLyricIndexChanged();
+
+  const uint64_t reqGen = ++m_lyricsRequestGen;
+  if (m_pluginManager) {
+    const std::string artist = m_currentArtist.toStdString();
+    const std::string title = m_currentTrackTitle.toStdString();
+    const std::string album = m_currentAlbum.toStdString();
+    const std::string file = filePath.toStdString();
+    const uint64_t durMs = static_cast<uint64_t>(std::max<qint64>(0, m_durationMs));
+    adapters::PluginManager *pm = m_pluginManager;
+    std::thread([this, pm, reqGen, artist, title, album, file, durMs]() {
+      PicAudioTrackInfo info{};
+      info.struct_size = sizeof(PicAudioTrackInfo);
+      info.title = title.c_str();
+      info.artist = artist.c_str();
+      info.album = album.c_str();
+      info.file_path = file.c_str();
+      info.duration_ms = durMs;
+      std::string pluginLyrics = pm->routeFetchLyrics(info);
+      if (pluginLyrics.empty()) {
+        return;
+      }
+      QMetaObject::invokeMethod(
+          this,
+          [this, reqGen, pluginLyrics = std::move(pluginLyrics)]() {
+            if (reqGen != m_lyricsRequestGen) {
+              return; // Stale result from a previous track
+            }
+            parseLrcContent(QString::fromUtf8(pluginLyrics.c_str()));
+          },
+          Qt::QueuedConnection);
+    }).detach();
+  }
 }
 
 void QtBridge::parseLrcContent(const QString &content) {
@@ -5866,8 +6555,83 @@ void QtBridge::setPluginManager(adapters::PluginManager *manager) {
   m_pluginManager = manager;
   if (m_pluginManager) {
     connect(m_pluginManager, &adapters::PluginManager::pluginsChanged, this,
-            &QtBridge::pluginsChanged, Qt::QueuedConnection);
+            [this]() {
+              syncPluginPanelsToLayout();
+              emit pluginsChanged();
+            },
+            Qt::QueuedConnection);
+    connect(m_pluginManager, &adapters::PluginManager::pluginPanelUpdated, this,
+            &QtBridge::pluginPanelUpdated, Qt::QueuedConnection);
+    syncPluginPanelsToLayout();
   }
+}
+
+void QtBridge::syncPluginPanelsToLayout() {
+  if (!m_layoutModel) {
+    return;
+  }
+  QVariantList list;
+  if (m_pluginManager) {
+    const auto panels = m_pluginManager->getAllPluginPanels();
+    for (const auto &p : panels) {
+      QVariantMap m;
+      m[QStringLiteral("elementId")] = p.elementId;
+      m[QStringLiteral("pluginId")] = p.pluginId;
+      m[QStringLiteral("panelId")] = p.panelId;
+      m[QStringLiteral("title")] = p.title;
+      m[QStringLiteral("description")] = p.description;
+      m[QStringLiteral("defaultZoneId")] = p.defaultZoneId;
+      m[QStringLiteral("preferredRefreshMs")] =
+          static_cast<int>(p.preferredRefreshMs);
+      list.append(m);
+    }
+  }
+  m_layoutModel->syncPluginElements(list);
+}
+
+QVariantList QtBridge::renderPluginPanel(const QString &pluginId,
+                                         const QString &panelId) const {
+  QVariantList out;
+  if (!m_pluginManager) {
+    return out;
+  }
+  const auto nodes = m_pluginManager->renderPluginPanel(pluginId, panelId);
+  out.reserve(nodes.size());
+  for (const auto &n : nodes) {
+    QVariantMap m;
+    m[QStringLiteral("type")] = static_cast<int>(n.type);
+    m[QStringLiteral("parentIndex")] = static_cast<int>(n.parentIndex);
+    m[QStringLiteral("flags")] = static_cast<uint>(n.flags);
+    m[QStringLiteral("id")] = n.id;
+    m[QStringLiteral("label")] = n.label;
+    m[QStringLiteral("value")] = n.value;
+    m[QStringLiteral("tooltip")] = n.tooltip;
+    m[QStringLiteral("intValue")] = static_cast<int>(n.intValue);
+    m[QStringLiteral("floatValue")] = static_cast<double>(n.floatValue);
+    out.append(m);
+  }
+  return out;
+}
+
+int QtBridge::getPluginPanelRefreshMs(const QString &pluginId,
+                                      const QString &panelId) const {
+  if (!m_pluginManager) {
+    return 0;
+  }
+  return static_cast<int>(
+      m_pluginManager->getPluginPanelRefreshMs(pluginId, panelId));
+}
+
+void QtBridge::dispatchPluginPanelEvent(const QString &pluginId,
+                                        const QString &panelId, int eventType,
+                                        const QString &controlId, int intValue,
+                                        const QString &strValue) {
+  if (!m_pluginManager) {
+    return;
+  }
+  m_pluginManager->dispatchPluginPanelEvent(
+      pluginId, panelId, static_cast<PicAudioPanelEventType>(eventType),
+      controlId, intValue, strValue);
 }
 
 QVariantList QtBridge::getDiscoveredPlugins() const {
@@ -5888,7 +6652,12 @@ QVariantList QtBridge::getDiscoveredPlugins() const {
     map[QStringLiteral("targetApiVersion")] = p.targetApiVersion;
     map[QStringLiteral("capabilities")] = p.capabilities;
     map[QStringLiteral("directory")] = p.directory;
+    map[QStringLiteral("dataDir")] = p.dataDirectory;
+    map[QStringLiteral("configDir")] = p.configDirectory;
     map[QStringLiteral("libraryPath")] = p.libraryPath;
+    map[QStringLiteral("hasSettings")] = p.hasSettings;
+    map[QStringLiteral("hasWindow")] = p.hasWindow;
+    map[QStringLiteral("windowVisible")] = p.windowVisible;
     map[QStringLiteral("enabled")] = p.enabled;
     map[QStringLiteral("loaded")] = p.loaded;
     map[QStringLiteral("isPendingRemoval")] = p.isPendingRemoval;
@@ -6022,10 +6791,19 @@ QVariantMap QtBridge::getPluginDetails(const QString &pluginId) const {
       map[QStringLiteral("targetApiVersion")] = p.targetApiVersion;
       map[QStringLiteral("capabilities")] = p.capabilities;
       map[QStringLiteral("directory")] = p.directory;
+      map[QStringLiteral("dataDir")] = p.dataDirectory;
+      map[QStringLiteral("configDir")] = p.configDirectory;
       map[QStringLiteral("libraryPath")] = p.libraryPath;
+      map[QStringLiteral("hasSettings")] = p.hasSettings;
+      map[QStringLiteral("hasWindow")] = p.hasWindow;
+      map[QStringLiteral("windowVisible")] = p.windowVisible;
       map[QStringLiteral("enabled")] = p.enabled;
       map[QStringLiteral("loaded")] = p.loaded;
+      map[QStringLiteral("isPendingRemoval")] = p.isPendingRemoval;
       map[QStringLiteral("loadError")] = p.loadError;
+      map[QStringLiteral("isCompatible")] =
+          p.loadError.isEmpty() ||
+          !p.loadError.contains(QStringLiteral("Incompatible"));
 
       QVariantList actionsList;
       for (const auto &act : p.customActions) {
@@ -6072,6 +6850,36 @@ bool QtBridge::isPluginWindowVisible(const QString &pluginId) const {
     return false;
   }
   return m_pluginManager->isPluginWindowVisible(pluginId);
+}
+
+QVariantList QtBridge::getPluginSettings(const QString &pluginId) const {
+  QVariantList list;
+  if (!m_pluginManager) {
+    return list;
+  }
+  const auto fields = m_pluginManager->getPluginSettings(pluginId);
+  for (const auto &f : fields) {
+    QVariantMap m;
+    m[QStringLiteral("key")] = f.key;
+    m[QStringLiteral("label")] = f.label;
+    m[QStringLiteral("description")] = f.description;
+    m[QStringLiteral("defaultValue")] = f.defaultValue;
+    m[QStringLiteral("optionsCsv")] = f.optionsCsv;
+    m[QStringLiteral("minVal")] = f.minVal;
+    m[QStringLiteral("maxVal")] = f.maxVal;
+    m[QStringLiteral("type")] = static_cast<int>(f.type);
+    m[QStringLiteral("value")] = f.currentValue;
+    list.append(m);
+  }
+  return list;
+}
+
+bool QtBridge::setPluginSetting(const QString &pluginId, const QString &key,
+                                const QString &value) {
+  if (!m_pluginManager) {
+    return false;
+  }
+  return m_pluginManager->setPluginSetting(pluginId, key, value);
 }
 
 bool QtBridge::isEqEnabled() const { return m_player.isEqEnabled(); }
@@ -6810,10 +7618,15 @@ QVariantList QtBridge::getDirectoryNodes(const QString &folderPath) const {
     QDir subDir(fi.absoluteFilePath());
     node["hasChildren"] =
         !subDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot).isEmpty();
-    QStringList filters = {"*.flac", "*.wav",  "*.aiff", "*.aif",  "*.mp3",
-                           "*.m4a",  "*.alac", "*.ogg",  "*.opus", "*.dsf",
-                           "*.dff",  "*.ape",  "*.wv",   "*.wma"};
-    node["audioCount"] = subDir.entryList(filters, QDir::Files).count();
+    int count = 0;
+    const QFileInfoList subFiles = subDir.entryInfoList(QDir::Files);
+    for (const auto &sfi : subFiles) {
+      if (adapters::SupportedAudioFormats::isExtensionSupported(
+              sfi.suffix().toStdString())) {
+        ++count;
+      }
+    }
+    node["audioCount"] = count;
     result.append(node);
   }
   return result;
@@ -6827,14 +7640,16 @@ void QtBridge::playPhysicalFolder(const QString &folderPath, bool enqueue) {
   if (!dir.exists())
     return;
 
-  QStringList filters = {"*.flac", "*.wav",  "*.aiff", "*.aif", "*.mp3",
-                         "*.m4a",  "*.alac", "*.mp4",  "*.m4b", "*.aac",
-                         "*.ogg",  "*.oga",  "*.opus", "*.spx", "*.dsf",
-                         "*.dff",  "*.ape",  "*.wv",   "*.wma"};
-  QDirIterator it(clean, filters, QDir::Files, QDirIterator::Subdirectories);
+  QDirIterator it(clean, QDir::Files | QDir::NoSymLinks,
+                  QDirIterator::Subdirectories);
   std::vector<core::Track> tracks;
   while (it.hasNext()) {
     QString fPath = it.next();
+    const QString ext = QStringLiteral(".") + it.fileInfo().suffix().toLower();
+    if (!adapters::SupportedAudioFormats::isExtensionSupported(
+            ext.toStdString())) {
+      continue;
+    }
     auto trkOpt =
         m_library.getDatabasePort().getTrackByPath(fPath.toStdString());
     if (!trkOpt) {

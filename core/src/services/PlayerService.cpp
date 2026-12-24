@@ -2,6 +2,22 @@
 #include <iostream>
 
 namespace core {
+namespace {
+void loadTrackIntoEngine(IAudioEnginePort &engine, const Track &track,
+                         bool seekToStart = true) {
+  if (engine.supportsNativeVirtualTracks()) {
+    const uint64_t startMs = track.isVirtualTrack ? track.startTimeMs : 0;
+    const uint64_t durationMs = track.isVirtualTrack ? track.durationMs : 0;
+    engine.load(track.filePath, startMs, durationMs);
+    return;
+  }
+
+  engine.load(track.filePath);
+  if (seekToStart && track.isVirtualTrack && track.startTimeMs > 0) {
+    engine.seek(track.startTimeMs);
+  }
+}
+} // namespace
 
 PlayerService::PlayerService(std::shared_ptr<IAudioEnginePort> audioEngine)
     : m_audioEngine(std::move(audioEngine)) {}
@@ -17,10 +33,7 @@ void PlayerService::play(const Track &track) {
   m_state = PlaybackState::Playing;
 
   if (m_audioEngine) {
-    m_audioEngine->load(track.filePath);
-    if (track.isVirtualTrack && track.startTimeMs > 0) {
-      m_audioEngine->seek(track.startTimeMs);
-    }
+    loadTrackIntoEngine(*m_audioEngine, track);
     m_audioEngine->play();
   }
 
@@ -42,10 +55,7 @@ void PlayerService::playQueue(const std::vector<Track> &tracks,
   m_state = PlaybackState::Playing;
 
   if (m_audioEngine) {
-    m_audioEngine->load(m_currentTrack->filePath);
-    if (m_currentTrack->isVirtualTrack && m_currentTrack->startTimeMs > 0) {
-      m_audioEngine->seek(m_currentTrack->startTimeMs);
-    }
+    loadTrackIntoEngine(*m_audioEngine, *m_currentTrack);
     m_audioEngine->play();
   }
 
@@ -70,9 +80,10 @@ void PlayerService::restoreSession(const std::optional<Track> &currentTrack,
 
   if (currentTrack.has_value()) {
     if (m_audioEngine) {
-      m_audioEngine->load(currentTrack->filePath);
+      loadTrackIntoEngine(*m_audioEngine, *currentTrack, false);
       uint64_t seekPos = positionMs;
-      if (currentTrack->isVirtualTrack) {
+      if (!m_audioEngine->supportsNativeVirtualTracks() &&
+          currentTrack->isVirtualTrack) {
         seekPos += currentTrack->startTimeMs;
       }
       if (seekPos > 0) {
@@ -151,10 +162,7 @@ void PlayerService::next() {
     m_currentTrack = *nextTrackOpt;
     m_state = PlaybackState::Playing;
     if (m_audioEngine) {
-      m_audioEngine->load(m_currentTrack->filePath);
-      if (m_currentTrack->isVirtualTrack && m_currentTrack->startTimeMs > 0) {
-        m_audioEngine->seek(m_currentTrack->startTimeMs);
-      }
+      loadTrackIntoEngine(*m_audioEngine, *m_currentTrack);
       m_audioEngine->play();
     }
     if (m_trackChangedCallback) {
@@ -174,10 +182,7 @@ void PlayerService::previous() {
     m_currentTrack = *prevTrackOpt;
     m_state = PlaybackState::Playing;
     if (m_audioEngine) {
-      m_audioEngine->load(m_currentTrack->filePath);
-      if (m_currentTrack->isVirtualTrack && m_currentTrack->startTimeMs > 0) {
-        m_audioEngine->seek(m_currentTrack->startTimeMs);
-      }
+      loadTrackIntoEngine(*m_audioEngine, *m_currentTrack);
       m_audioEngine->play();
     }
     if (m_trackChangedCallback) {
@@ -192,7 +197,8 @@ void PlayerService::previous() {
 void PlayerService::seek(uint64_t positionMs) {
   if (m_audioEngine) {
     uint64_t targetPos = positionMs;
-    if (m_currentTrack.has_value() && m_currentTrack->isVirtualTrack) {
+    if (!m_audioEngine->supportsNativeVirtualTracks() &&
+        m_currentTrack.has_value() && m_currentTrack->isVirtualTrack) {
       targetPos += m_currentTrack->startTimeMs;
     }
     m_audioEngine->seek(targetPos);
@@ -247,7 +253,8 @@ void PlayerService::setShuffleMode(ShuffleMode mode) {
 uint64_t PlayerService::getPositionMs() const {
   if (m_audioEngine) {
     uint64_t rawPos = m_audioEngine->getPositionMs();
-    if (m_currentTrack.has_value() && m_currentTrack->isVirtualTrack) {
+    if (!m_audioEngine->supportsNativeVirtualTracks() &&
+        m_currentTrack.has_value() && m_currentTrack->isVirtualTrack) {
       if (rawPos >= m_currentTrack->startTimeMs) {
         return rawPos - m_currentTrack->startTimeMs;
       }

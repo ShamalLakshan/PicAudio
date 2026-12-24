@@ -473,7 +473,7 @@ RowLayout {
             MenuBarPopup {
                 title: "Layout Presets"
                 MenuBarItem {
-                    text: "Studio (Pro Workspace)"
+                    text: "Studio"
                     checkable: true
                     checked: bridge.layoutModel && bridge.layoutModel.currentPreset === "studio"
                     onTriggered: bridge.applyLayoutPreset("studio")
@@ -504,7 +504,7 @@ RowLayout {
                 }
             }
             MenuBarItem {
-                text: "Arrange Panels & Docking Zones..."
+                text: "Workspace Layout..."
                 onTriggered: root.requestArrangePanels()
             }
             MenuBarItem {

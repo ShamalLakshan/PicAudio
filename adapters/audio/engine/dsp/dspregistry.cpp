@@ -37,6 +37,12 @@ void DspRegistry::registerDsp(const DspNode::Entry &entry) {
   m_entries.push_back(entry);
 }
 
+void DspRegistry::unregisterDsp(const QString &id) {
+  const std::scoped_lock lock{m_mutex};
+  std::erase_if(m_entries,
+                [&id](const auto &regEntry) { return regEntry.id == id; });
+}
+
 std::vector<DspNode::Entry> DspRegistry::entries() const {
   const std::scoped_lock lock{m_mutex};
   return m_entries;

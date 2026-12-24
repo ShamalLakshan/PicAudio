@@ -24,10 +24,13 @@
 #include "models/ViewRegistryModel.hpp"
 #include "theming/ThemeLoader.hpp"
 
+class AlbumArtImageProvider;
+
 namespace adapters {
 class PluginManager;
 class WaveformExtractor;
 class ArtistImageManager;
+class CoverArtArchiveService;
 } // namespace adapters
 
 /**
@@ -108,12 +111,16 @@ class QtBridge : public QObject {
   // Real-Time Audio Visualizer Data (Issue #66)
   Q_PROPERTY(QVariantList visualizerBands READ visualizerBands NOTIFY
                  visualizerDataChanged)
+  Q_PROPERTY(QVariantList visualizerPeaks READ visualizerPeaks NOTIFY
+                 visualizerDataChanged)
   Q_PROPERTY(QVariantList visualizerWaveform READ visualizerWaveform NOTIFY
                  visualizerDataChanged)
   Q_PROPERTY(
       float visualizerLevel READ visualizerLevel NOTIFY visualizerDataChanged)
   Q_PROPERTY(int visualizerStyle READ visualizerStyle WRITE setVisualizerStyle
                  NOTIFY visualizerStyleChanged)
+  Q_PROPERTY(QString activeVisualizerId READ activeVisualizerId WRITE
+                 setActiveVisualizerId NOTIFY pluginsChanged)
   Q_PROPERTY(QString activeVisualizerName READ activeVisualizerName NOTIFY
                  pluginsChanged)
   Q_PROPERTY(bool hasActiveVisualizerPlugin READ hasActiveVisualizerPlugin
@@ -258,6 +265,11 @@ class QtBridge : public QObject {
                  setFilesystemWatcher NOTIFY librarySettingsChanged)
   Q_PROPERTY(bool syncRatingsToTags READ syncRatingsToTags WRITE
                  setSyncRatingsToTags NOTIFY syncRatingsToTagsChanged)
+  Q_PROPERTY(bool coverArtArchiveEnabled READ coverArtArchiveEnabled WRITE
+                 setCoverArtArchiveEnabled NOTIFY coverArtArchiveEnabledChanged)
+  Q_PROPERTY(QString lastTagEditorError READ lastTagEditorError NOTIFY
+                 lastTagEditorErrorChanged)
+  Q_PROPERTY(int artRevision READ artRevision NOTIFY artRevisionChanged)
   Q_PROPERTY(int currentTrackRating READ currentTrackRating NOTIFY
                  currentTrackRatingChanged)
   Q_PROPERTY(bool currentTrackFavorite READ currentTrackFavorite NOTIFY
@@ -266,6 +278,9 @@ class QtBridge : public QObject {
                  setAutoScanOnStartup NOTIFY librarySettingsChanged)
   Q_PROPERTY(QStringList formatFilters READ formatFilters WRITE setFormatFilters
                  NOTIFY librarySettingsChanged)
+  Q_PROPERTY(QStringList availableFormatFilterGroups READ
+                 availableFormatFilterGroups CONSTANT)
+  Q_PROPERTY(QStringList audioFileNameFilters READ audioFileNameFilters CONSTANT)
   Q_PROPERTY(QString excludeFolders READ excludeFolders WRITE setExcludeFolders
                  NOTIFY librarySettingsChanged)
   Q_PROPERTY(QString artworkPriority READ artworkPriority WRITE
@@ -364,25 +379,11 @@ class QtBridge : public QObject {
                  setGlobalMediaKeysEnabled NOTIFY hotkeysChanged)
   Q_PROPERTY(QVariantList hotkeysModel READ hotkeysModel NOTIFY hotkeysChanged)
 
-  // Settings (Metadata & Scrobbling)
-  Q_PROPERTY(bool lastfmEnabled READ lastfmEnabled WRITE setLastfmEnabled NOTIFY
-                 metadataSettingsChanged)
-  Q_PROPERTY(QString lastfmUsername READ lastfmUsername WRITE setLastfmUsername
-                 NOTIFY metadataSettingsChanged)
-  Q_PROPERTY(QString lastfmSessionKey READ lastfmSessionKey WRITE
-                 setLastfmSessionKey NOTIFY metadataSettingsChanged)
-  Q_PROPERTY(bool listenbrainzEnabled READ listenbrainzEnabled WRITE
-                 setListenbrainzEnabled NOTIFY metadataSettingsChanged)
-  Q_PROPERTY(QString listenbrainzToken READ listenbrainzToken WRITE
-                 setListenbrainzToken NOTIFY metadataSettingsChanged)
-  Q_PROPERTY(QString listenbrainzApiUrl READ listenbrainzApiUrl WRITE
-                 setListenbrainzApiUrl NOTIFY metadataSettingsChanged)
+  // Settings (Metadata & Playback Thresholds)
   Q_PROPERTY(int scrobbleThresholdPercent READ scrobbleThresholdPercent WRITE
                  setScrobbleThresholdPercent NOTIFY metadataSettingsChanged)
   Q_PROPERTY(int scrobbleThresholdTimeSec READ scrobbleThresholdTimeSec WRITE
                  setScrobbleThresholdTimeSec NOTIFY metadataSettingsChanged)
-  Q_PROPERTY(bool offlineScrobbleCache READ offlineScrobbleCache WRITE
-                 setOfflineScrobbleCache NOTIFY metadataSettingsChanged)
   Q_PROPERTY(QString lyricsProviderOrder READ lyricsProviderOrder WRITE
                  setLyricsProviderOrder NOTIFY metadataSettingsChanged)
   Q_PROPERTY(bool autoFetchLyrics READ autoFetchLyrics WRITE setAutoFetchLyrics
@@ -474,12 +475,18 @@ public:
   [[nodiscard]] QVariantList visualizerBands() const {
     return m_visualizerBands;
   }
+  [[nodiscard]] QVariantList visualizerPeaks() const {
+    return m_visualizerPeaks;
+  }
   [[nodiscard]] QVariantList visualizerWaveform() const {
     return m_visualizerWaveform;
   }
   [[nodiscard]] float visualizerLevel() const { return m_visualizerLevel; }
   [[nodiscard]] int visualizerStyle() const;
-  void setVisualizerStyle(int style);
+  Q_INVOKABLE void setVisualizerStyle(int style);
+  [[nodiscard]] QString activeVisualizerId() const;
+  Q_INVOKABLE void setActiveVisualizerId(const QString &pluginId);
+  [[nodiscard]] Q_INVOKABLE QVariantList getAvailableVisualizers() const;
   [[nodiscard]] QString activeVisualizerName() const;
   [[nodiscard]] bool hasActiveVisualizerPlugin() const;
   Q_INVOKABLE void openVisualizerView();
@@ -575,6 +582,8 @@ public:
   [[nodiscard]] bool filesystemWatcher() const { return m_filesystemWatcher; }
   [[nodiscard]] bool autoScanOnStartup() const { return m_autoScanOnStartup; }
   [[nodiscard]] QStringList formatFilters() const { return m_formatFilters; }
+  [[nodiscard]] QStringList availableFormatFilterGroups() const;
+  [[nodiscard]] QStringList audioFileNameFilters() const;
   [[nodiscard]] QString excludeFolders() const { return m_excludeFolders; }
   [[nodiscard]] QString artworkPriority() const { return m_artworkPriority; }
   [[nodiscard]] bool groupAlbumsByTitle() const { return m_groupAlbumsByTitle; }
@@ -651,27 +660,12 @@ public:
   }
   [[nodiscard]] QVariantList hotkeysModel() const;
 
-  // Metadata & Scrobbling Settings Getters
-  [[nodiscard]] bool lastfmEnabled() const { return m_lastfmEnabled; }
-  [[nodiscard]] QString lastfmUsername() const { return m_lastfmUsername; }
-  [[nodiscard]] QString lastfmSessionKey() const { return m_lastfmSessionKey; }
-  [[nodiscard]] bool listenbrainzEnabled() const {
-    return m_listenbrainzEnabled;
-  }
-  [[nodiscard]] QString listenbrainzToken() const {
-    return m_listenbrainzToken;
-  }
-  [[nodiscard]] QString listenbrainzApiUrl() const {
-    return m_listenbrainzApiUrl;
-  }
+  // Metadata & Play Threshold Settings Getters
   [[nodiscard]] int scrobbleThresholdPercent() const {
     return m_scrobbleThresholdPercent;
   }
   [[nodiscard]] int scrobbleThresholdTimeSec() const {
     return m_scrobbleThresholdTimeSec;
-  }
-  [[nodiscard]] bool offlineScrobbleCache() const {
-    return m_offlineScrobbleCache;
   }
   [[nodiscard]] QString lyricsProviderOrder() const {
     return m_lyricsProviderOrder;
@@ -868,14 +862,32 @@ public:
   Q_INVOKABLE void setCurrentTrackRating(int rating);
   Q_INVOKABLE void toggleCurrentTrackFavorite();
 
-  // Multi-Track Tag & Art Editor (Phase 4 / Issue #52)
+  // Multi-Track Tag & Art Editor
   [[nodiscard]] Q_INVOKABLE QVariantMap
   getSharedTrackTags(const QStringList &trackIds) const;
   Q_INVOKABLE bool extractCoverArtToFile(const QString &trackId,
                                          const QString &targetFilePath);
   Q_INVOKABLE bool replaceCoverArtFromFile(const QStringList &trackIds,
                                            const QString &imageFilePath);
+  Q_INVOKABLE bool pasteCoverArtFromClipboard(const QStringList &trackIds);
+  [[nodiscard]] Q_INVOKABLE bool clipboardHasImage() const;
   Q_INVOKABLE bool removeCoverArtFromTracks(const QStringList &trackIds);
+  [[nodiscard]] bool coverArtArchiveEnabled() const {
+    return m_coverArtArchiveEnabled;
+  }
+  Q_INVOKABLE void setCoverArtArchiveEnabled(bool enabled);
+  [[nodiscard]] QString lastTagEditorError() const {
+    return m_lastTagEditorError;
+  }
+  [[nodiscard]] int artRevision() const { return m_artRevision; }
+  Q_INVOKABLE void searchCoverArtArchive(const QString &artist,
+                                         const QString &album,
+                                         const QString &title = QString());
+  Q_INVOKABLE void downloadCoverArtArchive(const QString &mbid);
+  Q_INVOKABLE void cancelCoverArtArchiveSearch();
+  Q_INVOKABLE bool applyCoverArtArchiveToTracks(const QStringList &trackIds,
+                                                const QString &mbid);
+  void setAlbumArtProvider(AlbumArtImageProvider *provider);
 
   // Static Playlists & Reordering (Phase 4 / Issue #46)
   Q_INVOKABLE bool moveTrackInPlaylist(const QString &playlistName,
@@ -1145,60 +1157,18 @@ public:
   [[nodiscard]] Q_INVOKABLE QStringList availableLanguages() const;
   void setQmlEngine(class QQmlApplicationEngine *engine);
 
-  // Metadata & Scrobbling Settings
-  /**
-   * @brief Sets whether Last.fm scrobbling integration is enabled.
-   * @param enable True to enable Last.fm.
-   */
-  Q_INVOKABLE void setLastfmEnabled(bool enable);
-
-  /**
-   * @brief Sets the Last.fm username.
-   * @param user Last.fm account username.
-   */
-  Q_INVOKABLE void setLastfmUsername(const QString &user);
-
-  /**
-   * @brief Sets the Last.fm session key for authenticated scrobbling.
-   * @param key Authenticated session key.
-   */
-  Q_INVOKABLE void setLastfmSessionKey(const QString &key);
-
-  /**
-   * @brief Sets whether ListenBrainz scrobbling integration is enabled.
-   * @param enable True to enable ListenBrainz.
-   */
-  Q_INVOKABLE void setListenbrainzEnabled(bool enable);
-
-  /**
-   * @brief Sets the user API token for ListenBrainz.
-   * @param token User API token.
-   */
-  Q_INVOKABLE void setListenbrainzToken(const QString &token);
-
-  /**
-   * @brief Sets the custom API URL for ListenBrainz instance.
-   * @param url ListenBrainz API root URL.
-   */
-  Q_INVOKABLE void setListenbrainzApiUrl(const QString &url);
-
+  // Metadata & Play Threshold Settings
   /**
    * @brief Sets the scrobble threshold percentage (50% - 100%).
-   * @param percent Track playback percentage before scrobble is submitted.
+   * @param percent Track playback percentage before play/scrobble event fires.
    */
   Q_INVOKABLE void setScrobbleThresholdPercent(int percent);
 
   /**
    * @brief Sets the scrobble threshold duration in seconds (30s - 300s).
-   * @param sec Maximum playback duration in seconds required before scrobble.
+   * @param sec Maximum playback duration in seconds required before play/scrobble event fires.
    */
   Q_INVOKABLE void setScrobbleThresholdTimeSec(int sec);
-
-  /**
-   * @brief Sets whether offline scrobbles are cached and synced upon reconnect.
-   * @param enable True to cache scrobbles offline.
-   */
-  Q_INVOKABLE void setOfflineScrobbleCache(bool enable);
 
   /**
    * @brief Sets the preferred priority order for synchronized lyrics lookup.
@@ -1280,6 +1250,21 @@ public:
   Q_INVOKABLE bool hidePluginWindow(const QString &pluginId);
   [[nodiscard]] Q_INVOKABLE bool
   isPluginWindowVisible(const QString &pluginId) const;
+  [[nodiscard]] Q_INVOKABLE QVariantList
+  getPluginSettings(const QString &pluginId) const;
+  Q_INVOKABLE bool setPluginSetting(const QString &pluginId, const QString &key,
+                                    const QString &value);
+  [[nodiscard]] Q_INVOKABLE QVariantList
+  renderPluginPanel(const QString &pluginId, const QString &panelId) const;
+  [[nodiscard]] Q_INVOKABLE int
+  getPluginPanelRefreshMs(const QString &pluginId,
+                          const QString &panelId) const;
+  Q_INVOKABLE void dispatchPluginPanelEvent(const QString &pluginId,
+                                            const QString &panelId,
+                                            int eventType,
+                                            const QString &controlId = {},
+                                            int intValue = 0,
+                                            const QString &strValue = {});
 
   // Equalizer & DSP Management
   [[nodiscard]] bool isEqEnabled() const;
@@ -1371,6 +1356,17 @@ signals:
   void ratingsChanged();
   void currentTrackRatingChanged();
   void syncRatingsToTagsChanged();
+  void coverArtArchiveEnabledChanged();
+  void lastTagEditorErrorChanged();
+  void artRevisionChanged();
+  void coverArtSearchStarted();
+  void coverArtSearchStatus(const QString &statusMessage);
+  void coverArtSearchResultsReady(const QVariantList &results);
+  void coverArtThumbnailReady(const QString &mbid, const QString &dataUrl);
+  void coverArtSearchFailed(const QString &errorMessage);
+  void coverArtArchiveReady(const QString &mbid, const QString &previewDataUrl);
+  void coverArtArchiveDownloadFailed(const QString &mbid,
+                                     const QString &errorMessage);
   void listeningHistoryChanged();
   void tableColumnsChanged();
   void viewLayoutChanged();
@@ -1382,6 +1378,7 @@ signals:
   void visualizerStyleChanged();
   void toastRequested(const QString &message, const QString &type);
   void pluginsChanged();
+  void pluginPanelUpdated(const QString &pluginId, const QString &panelId);
   void eqEnabledChanged();
   void eqPreampDbChanged();
   void eqBandGainsChanged();
@@ -1408,6 +1405,7 @@ private:
   void updatePlaybackState(const core::Track &track);
   void loadLyricsForTrack(const QString &filePath);
   void parseLrcContent(const QString &content);
+  void syncPluginPanelsToLayout();
   void updateActiveLyricIndex();
   void refreshLibraryStats();
   void syncQueueModel();
@@ -1527,12 +1525,13 @@ private:
   QString m_queueAutoFillMode{"Loop Context"};
   int m_historyRetentionLimit{200};
 
+  void syncMetadataFilterGroups();
+
   // Library & Folders Settings
   QStringList m_monitoredFolders;
   bool m_filesystemWatcher{true};
   bool m_autoScanOnStartup{false};
-  QStringList m_formatFilters{"FLAC", "WAV", "ALAC", "AIFF", "DSD (DSF/DFF)",
-                              "MP3",  "AAC", "M4A",  "OGG",  "OPUS"};
+  QStringList m_formatFilters;
   QString m_excludeFolders{
       ".*, node_modules, temp, @eaDir, System Volume Information"};
   QString m_artworkPriority{"Embedded Tags First"};
@@ -1573,16 +1572,9 @@ private:
   bool m_globalMediaKeysEnabled{true};
   std::vector<HotkeyEntry> m_hotkeys;
 
-  // Metadata & Scrobbling Settings
-  bool m_lastfmEnabled{false};
-  QString m_lastfmUsername{""};
-  QString m_lastfmSessionKey{""};
-  bool m_listenbrainzEnabled{false};
-  QString m_listenbrainzToken{""};
-  QString m_listenbrainzApiUrl{"https://api.listenbrainz.org/1/"};
+  // Metadata & Play Threshold Settings
   int m_scrobbleThresholdPercent{50};
   int m_scrobbleThresholdTimeSec{240};
-  bool m_offlineScrobbleCache{true};
   QString m_lyricsProviderOrder{"Local .lrc sidecar first"};
   bool m_autoFetchLyrics{true};
   bool m_fetchArtistImagesOnline{true};
@@ -1630,8 +1622,11 @@ private:
   QTimer *m_positionTimer{nullptr};
   QTimer *m_visualizerTimer{nullptr};
   QVariantList m_visualizerBands;
+  QVariantList m_visualizerPeaks;
   QVariantList m_visualizerWaveform;
+  std::vector<float> m_visualizerPeakState;
   float m_visualizerLevel{0.0f};
+  uint64_t m_lyricsRequestGen{0};
 
   class QQmlApplicationEngine *m_qmlEngine{nullptr};
   class QTranslator *m_translator{nullptr};
@@ -1639,7 +1634,20 @@ private:
   void applyLanguage(const QString &lang);
 
   // Phase 4 State
+  bool applyCoverArtBytes(const QStringList &trackIds, const QByteArray &data,
+                          const QString &mimeType);
+  void setLastTagEditorError(const QString &error);
+  void refreshNowPlayingIfAffected(const std::vector<core::Track> &updated);
+
   bool m_syncRatingsToTags{false};
+  bool m_coverArtArchiveEnabled{true};
+  QString m_lastTagEditorError;
+  int m_artRevision{0};
+  AlbumArtImageProvider *m_albumArtProvider{nullptr};
+  std::unique_ptr<adapters::CoverArtArchiveService> m_coverArtArchiveService;
+  QString m_pendingArchiveMbid;
+  QByteArray m_pendingArchiveBytes;
+  QString m_pendingArchiveMime;
   int m_currentTrackRating{0};
   bool m_currentTrackFavorite{false};
   bool m_hasScrobbledCurrentTrack{false};

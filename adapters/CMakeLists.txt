@@ -110,6 +110,8 @@ qt_add_library(ui_adapter STATIC
     ui_qt/models/ViewRegistryModel.cpp
     ui_qt/providers/AlbumArtImageProvider.hpp
     ui_qt/providers/AlbumArtImageProvider.cpp
+    ui_qt/providers/CoverArtArchiveService.hpp
+    ui_qt/providers/CoverArtArchiveService.cpp
     ui_qt/providers/IArtistImageService.hpp
     ui_qt/providers/DeezerArtistImageService.hpp
     ui_qt/providers/DeezerArtistImageService.cpp
@@ -156,6 +158,8 @@ qt_add_library(ui_adapter STATIC
     audio/dsp/CrossfadeEngine.cpp
     audio/CueSheetParser.hpp
     audio/CueSheetParser.cpp
+    audio/SupportedAudioFormats.hpp
+    audio/SupportedAudioFormats.cpp
     audio/WaveformExtractor.hpp
     audio/WaveformExtractor.cpp
     audio/BitPerfectAudioAdapter.hpp
@@ -181,6 +185,8 @@ qt_add_library(ui_adapter STATIC
     plugin/PluginInstaller.cpp
     plugin/PluginManager.hpp
     plugin/PluginManager.cpp
+    ui_qt/providers/PluginCanvasItem.hpp
+    ui_qt/providers/PluginCanvasItem.cpp
     ${CMAKE_SOURCE_DIR}/themes/themes.qrc
     ${CMAKE_SOURCE_DIR}/deploy/icons.qrc
     ${CMAKE_SOURCE_DIR}/i18n/i18n.qrc
@@ -256,8 +262,11 @@ qt_add_qml_module(ui_adapter
         ui_qt/qml/toolbar/TopToolbar.qml
         ui_qt/qml/navigation/LeftSidebar.qml
         ui_qt/qml/navigation/TabsBar.qml
+        ui_qt/qml/components/DockZoneHost.qml
         ui_qt/qml/components/FloatingWindow.qml
         ui_qt/qml/components/JumpBar.qml
+        ui_qt/qml/components/PluginPanelView.qml
+        ui_qt/qml/components/WidgetRenderer.qml
         ui_qt/qml/dialogs/ArrangePanelsDialog.qml
         ui_qt/qml/dialogs/ViewConfigDialog.qml
         ui_qt/qml/dialogs/ConfirmDropDialog.qml

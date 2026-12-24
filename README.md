@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="logo/PicAudio-black.png" alt="PicAudio Logo" width="160" height="160" />
+  <img src="logo/PicAudio-grey.png" alt="PicAudio Logo" width="160" height="160" />
 </p>
 
 <h1 align="center">PicAudio</h1>

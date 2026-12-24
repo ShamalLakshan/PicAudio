@@ -9,6 +9,7 @@ Rectangle {
     property int activeNavSection: 0
     property string activePlaylistName: ""
     property bool physicalFoldersExpanded: true
+    property bool hostedInDockZone: false
 
     signal navSectionSelected(int nav, int mode)
     signal playlistSelected(string name)
@@ -19,7 +20,8 @@ Rectangle {
     signal requestPlaylistContextMenu(string playlistName, bool isSmart)
     signal requestExplorerContextMenu()
 
-    Layout.preferredWidth: bridge.leftPanelWidth
+    Layout.preferredWidth: hostedInDockZone ? -1 : bridge.leftPanelWidth
+    Layout.fillWidth: hostedInDockZone
     Layout.fillHeight: true
     color: Theme.surface
 

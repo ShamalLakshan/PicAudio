@@ -1,7 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import "../views"
+import ".."
 
 Window {
     id: floatingWin
@@ -9,16 +9,15 @@ Window {
     height: Math.round(560 * Theme.uiScale)
     minimumWidth: Math.round(320 * Theme.uiScale)
     minimumHeight: Math.round(320 * Theme.uiScale)
-    title: qsTr("PicAudio - Detached Floating Panel")
+    title: qsTr("PicAudio - Floating Window")
     color: Theme.background
-    visible: bridge.layoutModel.isFloatingWindowActive
+    visible: bridge.layoutModel ? bridge.layoutModel.isFloatingWindowActive : false
 
-    property var floatingElements: bridge.layoutModel.getElementsForZone("floatingWindow")
+    property var panelCallbacks: null
 
     Connections {
-        target: bridge.layoutModel
+        target: bridge ? bridge.layoutModel : null
         function onLayoutChanged() {
-            floatingWin.floatingElements = bridge.layoutModel.getElementsForZone("floatingWindow")
             floatingWin.visible = bridge.layoutModel.isFloatingWindowActive
         }
     }
@@ -30,8 +29,8 @@ Window {
         // Header strip
         Rectangle {
             Layout.fillWidth: true
-            Layout.preferredHeight: Math.round(36 * Theme.uiScale)
-            color: Theme.surface
+            Layout.preferredHeight: Math.round(34 * Theme.uiScale)
+            color: Theme.surfaceElevated
             border.color: Theme.panelBorder
             border.width: 1
 
@@ -39,94 +38,33 @@ Window {
                 anchors.fill: parent
                 anchors.leftMargin: Math.round(12 * Theme.uiScale)
                 anchors.rightMargin: Math.round(12 * Theme.uiScale)
+                spacing: 8
 
                 Text {
-                    text: qsTr("Detached Workspace Panel")
+                    text: qsTr("Floating Window")
                     color: Theme.textPrimary
                     font.pixelSize: Theme.fontSizeSmall
                     font.weight: Font.DemiBold
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
                 }
 
-                Item { Layout.fillWidth: true }
-
                 Text {
-                    text: qsTr("(Configure in Arrange Panels)")
-                    color: Theme.textSecondary
-                    font.pixelSize: Math.round(10 * Theme.uiScale)
+                    text: qsTr("Manage in Workspace Layout")
+                    color: Theme.textMuted
+                    font.pixelSize: Math.max(9, Theme.fontSizeSmall - 1)
+                    elide: Text.ElideRight
                 }
             }
         }
 
-        // Content Area
-        Rectangle {
+        DockZoneHost {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            color: Theme.background
-
-            ListView {
-                anchors.fill: parent
-                model: floatingWin.floatingElements
-                clip: true
-
-                delegate: Item {
-                    required property var modelData
-                    width: parent.width
-                    height: Math.round(300 * Theme.uiScale)
-
-                    // Render component based on elementId
-                    Loader {
-                        anchors.fill: parent
-                        sourceComponent: {
-                            if (modelData.elementId === "lyrics") return lyricsComp
-                            if (modelData.elementId === "spectrum_visualizer") return visualizerComp
-                            if (modelData.elementId === "playing_tracks") return queueComp
-                            return placeholderComp
-                        }
-                    }
-
-                    Component {
-                        id: lyricsComp
-                        Item {
-                            Text {
-                                anchors.centerIn: parent
-                                text: bridge.currentTrackLyrics.length > 0 ? bridge.currentTrackLyrics : qsTr("No synchronized lyrics found")
-                                color: Theme.textPrimary
-                                font.pixelSize: Theme.fontSizeBase
-                                wrapMode: Text.WordWrap
-                                horizontalAlignment: Text.AlignHCenter
-                            }
-                        }
-                    }
-
-                    Component {
-                        id: visualizerComp
-                        WaveVisualizer {
-                            anchors.fill: parent
-                        }
-                    }
-
-                    Component {
-                        id: queueComp
-                        QueueView {
-                            anchors.fill: parent
-                        }
-                    }
-
-                    Component {
-                        id: placeholderComp
-                        Rectangle {
-                            color: Theme.surface
-                            border.color: Theme.panelBorder
-                            Text {
-                                anchors.centerIn: parent
-                                text: modelData.name
-                                color: Theme.textSecondary
-                                font.pixelSize: Theme.fontSizeBase
-                            }
-                        }
-                    }
-                }
-            }
+            zoneId: "floatingWindow"
+            orientation: Qt.Vertical
+            panelCallbacks: floatingWin.panelCallbacks
+            showEmptyHint: true
         }
     }
 }

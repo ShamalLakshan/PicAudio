@@ -28,6 +28,8 @@ public:
 
     //! Register/replace a DSP factory by id.
     void registerDsp(const DspNode::Entry& entry);
+    //! Remove a previously registered DSP factory by id.
+    void unregisterDsp(const QString& id);
 
     //! Snapshot of registered DSP entries.
     [[nodiscard]] std::vector<DspNode::Entry> entries() const;

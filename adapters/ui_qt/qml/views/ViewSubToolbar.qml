@@ -234,6 +234,7 @@ Rectangle {
             Layout.preferredHeight: 24
             contentWidth: alphaRow.implicitWidth
             clip: true
+            visible: bridge.layoutModel ? bridge.layoutModel.jumpBarVisible : true
 
             RowLayout {
                 id: alphaRow

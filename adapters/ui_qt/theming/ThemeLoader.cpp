@@ -459,6 +459,7 @@ bool ThemeLoader::loadThemeFromFile(const QString &filePath) {
   }
 
   m_tokens = tokens;
+  m_baseTokens = tokens;
   watchActiveFile(filePath);
   syncAppPalette();
   emit themeChanged();
@@ -470,6 +471,7 @@ void ThemeLoader::setThemeId(const QString &id) {
   if (m_themeRegistry.contains(id)) {
     const auto &entry = m_themeRegistry[id];
     m_tokens = entry.tokens;
+    m_baseTokens = entry.tokens;
     if (!entry.filePath.isEmpty() && !entry.filePath.startsWith(":")) {
       watchActiveFile(entry.filePath);
     } else {
@@ -499,6 +501,7 @@ void ThemeLoader::setThemeId(const QString &id) {
   if (m_themeRegistry.contains("dark-studio")) {
     const auto &entry = m_themeRegistry["dark-studio"];
     m_tokens = entry.tokens;
+    m_baseTokens = entry.tokens;
     if (!entry.filePath.isEmpty() && !entry.filePath.startsWith(":")) {
       watchActiveFile(entry.filePath);
     } else {
@@ -506,6 +509,7 @@ void ThemeLoader::setThemeId(const QString &id) {
     }
   } else {
     m_tokens = getDefaultDarkStudioTheme();
+    m_baseTokens = m_tokens;
     watchActiveFile("");
   }
   syncAppPalette();
@@ -962,6 +966,55 @@ void ThemeLoader::applyColorOverrides(
     syncAppPalette();
     emit themeChanged();
   }
+}
+
+void ThemeLoader::setPluginColorOverrides(
+    const QMap<QString, QString> &colorOverrides) {
+  m_tokens = m_baseTokens;
+  if (!colorOverrides.isEmpty()) {
+    applyColorOverrides(colorOverrides);
+    return;
+  }
+  syncAppPalette();
+  emit themeChanged();
+}
+
+QString ThemeLoader::getColorToken(const QString &tokenName) const {
+  if (tokenName == QLatin1String("background"))
+    return m_tokens.background;
+  if (tokenName == QLatin1String("surface"))
+    return m_tokens.surface;
+  if (tokenName == QLatin1String("surfaceElevated"))
+    return m_tokens.surfaceElevated;
+  if (tokenName == QLatin1String("panelBorder"))
+    return m_tokens.panelBorder;
+  if (tokenName == QLatin1String("accent"))
+    return m_tokens.accent;
+  if (tokenName == QLatin1String("accentHover"))
+    return m_tokens.accentHover;
+  if (tokenName == QLatin1String("textPrimary"))
+    return m_tokens.textPrimary;
+  if (tokenName == QLatin1String("textSecondary"))
+    return m_tokens.textSecondary;
+  if (tokenName == QLatin1String("textMuted"))
+    return m_tokens.textMuted;
+  if (tokenName == QLatin1String("selection"))
+    return m_tokens.selection;
+  if (tokenName == QLatin1String("error"))
+    return m_tokens.error;
+  if (tokenName == QLatin1String("warning"))
+    return m_tokens.warning;
+  if (tokenName == QLatin1String("success"))
+    return m_tokens.success;
+  if (tokenName == QLatin1String("sliderTrack"))
+    return m_tokens.sliderTrack;
+  if (tokenName == QLatin1String("sliderTrackFilled"))
+    return m_tokens.sliderTrackFilled;
+  if (tokenName == QLatin1String("sliderHandle"))
+    return m_tokens.sliderHandle;
+  if (tokenName == QLatin1String("sliderHandleHover"))
+    return m_tokens.sliderHandleHover;
+  return {};
 }
 
 void ThemeLoader::syncAppPalette() {

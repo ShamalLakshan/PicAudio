@@ -1,5 +1,5 @@
 #include "PluginInstaller.hpp"
-#include <picaudio/plugin/Defines.hpp>
+#include <picaudio/plugin/picaudio_plugin.h>
 
 #include <QCoreApplication>
 #include <QDir>
@@ -144,6 +144,65 @@ bool PluginInstaller::isSafeRelativePath(const QString &relativePath) {
   return true;
 }
 
+QString PluginInstaller::findPluginBinary(const QString &pluginDir,
+                                          const QString &entryPoint,
+                                          const QString &pluginId) {
+  if (pluginDir.isEmpty()) {
+    return {};
+  }
+
+  const QDir dir(pluginDir);
+  if (!dir.exists()) {
+    return {};
+  }
+
+  if (!entryPoint.isEmpty()) {
+    if (!isSafeRelativePath(entryPoint)) {
+      return {};
+    }
+    const QString candidate = dir.filePath(entryPoint);
+    return QFileInfo::exists(candidate) ? candidate : QString{};
+  }
+
+#if defined(Q_OS_WIN)
+  const QStringList preferredExts = {QStringLiteral(".dll")};
+  const QStringList patterns = {QStringLiteral("*.dll")};
+#elif defined(Q_OS_MACOS)
+  const QStringList preferredExts = {QStringLiteral(".dylib"),
+                                     QStringLiteral(".so")};
+  const QStringList patterns = {QStringLiteral("*.dylib"),
+                                QStringLiteral("*.so")};
+#else
+  const QStringList preferredExts = {QStringLiteral(".so")};
+  const QStringList patterns = {QStringLiteral("*.so")};
+#endif
+
+  const QString folderName = QFileInfo(pluginDir).fileName();
+  const QStringList baseNames = {pluginId, folderName,
+                                 QStringLiteral("plugin")};
+  for (const auto &base : baseNames) {
+    if (base.isEmpty()) {
+      continue;
+    }
+    for (const auto &ext : preferredExts) {
+      const QString c1 = dir.filePath(QStringLiteral("lib") + base + ext);
+      if (QFileInfo::exists(c1)) {
+        return c1;
+      }
+      const QString c2 = dir.filePath(base + ext);
+      if (QFileInfo::exists(c2)) {
+        return c2;
+      }
+    }
+  }
+
+  const QFileInfoList libs = dir.entryInfoList(patterns, QDir::Files);
+  if (!libs.isEmpty()) {
+    return libs.first().absoluteFilePath();
+  }
+  return {};
+}
+
 bool PluginInstaller::installBundle(const QString &bundleFilePath,
                                     const QString &destinationPluginsDir,
                                     PluginInstallResult &outResult) {
@@ -232,11 +291,20 @@ bool PluginInstaller::installBundle(const QString &bundleFilePath,
     } else {
       // General bundle file (plugin.json, README, assets, etc.)
       targetSubPath = cleanPath;
-      if (cleanPath.endsWith(QStringLiteral(".so"), Qt::CaseInsensitive) ||
-          cleanPath.endsWith(QStringLiteral(".dll"), Qt::CaseInsensitive) ||
-          cleanPath.endsWith(QStringLiteral(".dylib"), Qt::CaseInsensitive)) {
+#if defined(Q_OS_WIN)
+      if (cleanPath.endsWith(QStringLiteral(".dll"), Qt::CaseInsensitive)) {
         foundMatchingPlatformBinary = true;
       }
+#elif defined(Q_OS_MACOS)
+      if (cleanPath.endsWith(QStringLiteral(".dylib"), Qt::CaseInsensitive) ||
+          cleanPath.endsWith(QStringLiteral(".so"), Qt::CaseInsensitive)) {
+        foundMatchingPlatformBinary = true;
+      }
+#else
+      if (cleanPath.endsWith(QStringLiteral(".so"), Qt::CaseInsensitive)) {
+        foundMatchingPlatformBinary = true;
+      }
+#endif
     }
 
     if (!isSafeRelativePath(targetSubPath)) {
@@ -373,37 +441,19 @@ bool PluginInstaller::installBundle(const QString &bundleFilePath,
     return false;
   }
 
-  // Verify library binary existence
-  bool hasBinary = false;
-  if (!entryPoint.isEmpty()) {
-    hasBinary = QFile::exists(stagingRoot + QLatin1Char('/') + entryPoint);
-  } else {
-    const QStringList candidates = {
-        stagingRoot + QStringLiteral("/lib%1.so").arg(id),
-        stagingRoot + QStringLiteral("/%1.so").arg(id),
-        stagingRoot + QStringLiteral("/%1.dll").arg(id),
-        stagingRoot + QStringLiteral("/lib%1.dylib").arg(id),
-        stagingRoot + QStringLiteral("/plugin.so"),
-        stagingRoot + QStringLiteral("/plugin.dll")};
-    for (const auto &cand : candidates) {
-      if (QFile::exists(cand)) {
-        hasBinary = true;
-        break;
-      }
-    }
-    if (!hasBinary) {
-      // Check any shared library in staging root
-      const QFileInfoList libs =
-          QDir(stagingRoot)
-              .entryInfoList(QStringList{QStringLiteral("*.so"),
-                                         QStringLiteral("*.dll"),
-                                         QStringLiteral("*.dylib")},
-                             QDir::Files);
-      hasBinary = !libs.isEmpty();
-    }
+  // Validate entryPoint path safety before lookup
+  if (!entryPoint.isEmpty() && !isSafeRelativePath(entryPoint)) {
+    outResult.status = PluginInstallStatus::InvalidManifest;
+    outResult.message =
+        QStringLiteral("Manifest entryPoint contains an unsafe path: %1")
+            .arg(entryPoint);
+    return false;
   }
 
-  if (!hasBinary) {
+  // Verify matching platform library binary existence
+  const QString resolvedBinary =
+      findPluginBinary(stagingRoot, entryPoint, id);
+  if (!foundMatchingPlatformBinary || resolvedBinary.isEmpty()) {
     outResult.status = PluginInstallStatus::MissingLibraryBinary;
     outResult.message =
         QStringLiteral(
@@ -412,7 +462,7 @@ bool PluginInstaller::installBundle(const QString &bundleFilePath,
     return false;
   }
 
-  // Prepare final destination
+  // Prepare final destination with atomic backup/rollback on upgrade
   QDir destParentDir(destinationPluginsDir);
   if (!destParentDir.exists()) {
     if (!destParentDir.mkpath(QStringLiteral("."))) {
@@ -425,20 +475,35 @@ bool PluginInstaller::installBundle(const QString &bundleFilePath,
   }
 
   const QString finalPluginDir = destParentDir.filePath(id);
+  const QString backupPluginDir =
+      destParentDir.filePath(id + QStringLiteral(".backup"));
   const bool alreadyExists = QDir(finalPluginDir).exists();
 
   if (alreadyExists) {
-    // Overwrite existing folder
-    QDir(finalPluginDir).removeRecursively();
+    if (QDir(backupPluginDir).exists()) {
+      QDir(backupPluginDir).removeRecursively();
+    }
+    if (!destParentDir.rename(finalPluginDir, backupPluginDir)) {
+      // Fallback: copy directly if rename fails (e.g. locked file on Windows)
+      QDir(finalPluginDir).removeRecursively();
+    }
   }
 
   if (!copyDirectoryRecursively(stagingRoot, finalPluginDir)) {
+    QDir(finalPluginDir).removeRecursively();
+    if (QDir(backupPluginDir).exists()) {
+      destParentDir.rename(backupPluginDir, finalPluginDir);
+    }
     outResult.status = PluginInstallStatus::DestinationWriteFailed;
     outResult.message =
         QStringLiteral(
             "Failed to copy plugin files to destination directory: %1")
             .arg(finalPluginDir);
     return false;
+  }
+
+  if (QDir(backupPluginDir).exists()) {
+    QDir(backupPluginDir).removeRecursively();
   }
 
   // Check if plugin was marked pending removal, clear it on successful install

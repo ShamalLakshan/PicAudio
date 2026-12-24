@@ -38,6 +38,40 @@
 
 namespace adapters {
 
+namespace {
+
+struct PluginDspBridgeState {
+  std::atomic<bool> active{true};
+  std::mutex lifecycleMutex;
+  PicAudioPluginHandle pluginHandle{nullptr};
+  const PicAudioDspVtable *vtable{nullptr};
+  std::vector<PicAudioDspInstance> liveInstances;
+
+  void deactivate() {
+    active.store(false, std::memory_order_release);
+    std::lock_guard<std::mutex> lock(lifecycleMutex);
+    if (vtable && vtable->destroy_instance) {
+      for (auto *inst : liveInstances) {
+        if (inst) {
+          vtable->destroy_instance(pluginHandle, inst);
+        }
+      }
+    }
+    liveInstances.clear();
+    vtable = nullptr;
+    pluginHandle = nullptr;
+  }
+};
+
+struct PluginCodecBridgeState {
+  std::atomic<bool> active{true};
+  std::mutex lifecycleMutex;
+  PicAudioPluginHandle pluginHandle{nullptr};
+  const PicAudioCodecVtable *vtable{nullptr};
+};
+
+} // namespace
+
 struct BitPerfectAudioEngine::Impl {
   std::shared_ptr<PicAudioEngine::SettingsManager> settings;
   std::unique_ptr<PicAudioEngine::CoreSettings> coreSettings;
@@ -93,6 +127,21 @@ struct BitPerfectAudioEngine::Impl {
 
   uint64_t dspSettingsRevision{0};
   std::array<std::atomic<float>, 8> channelLevels{};
+  mutable std::vector<float> smoothedBands;
+  mutable std::mutex visBandsMutex;
+
+  // Registered plugin DSP & codec entries
+  struct PluginDspEntry {
+    QString id;
+    QString name;
+    uint64_t instanceId{0};
+    std::shared_ptr<PluginDspBridgeState> state;
+    bool enabled{true};
+  };
+  std::vector<PluginDspEntry> pluginDsps;
+  uint64_t nextPluginDspInstanceId{2000};
+  std::vector<std::pair<std::string, std::shared_ptr<PluginCodecBridgeState>>>
+      registeredCodecs;
 
   Impl() {
     for (int r = 0; r < 8; ++r) {
@@ -175,6 +224,15 @@ struct BitPerfectAudioEngine::Impl {
     } else {
       chains.masterChain.push_back(matrixDef);
       chains.masterChain.push_back(eqDef);
+    }
+    for (const auto &pDsp : pluginDsps) {
+      PicAudioEngine::Engine::DspDefinition pDef;
+      pDef.id = pDsp.id;
+      pDef.name = pDsp.name;
+      pDef.instanceId = pDsp.instanceId;
+      pDef.hasSettings = false;
+      pDef.enabled = dspMasterEnabled && pDsp.enabled;
+      chains.masterChain.push_back(pDef);
     }
     return chains;
   }
@@ -350,24 +408,38 @@ bool BitPerfectAudioEngine::initialize(uint32_t sampleRate, uint8_t channels) {
 }
 
 bool BitPerfectAudioEngine::load(const std::string &filePath) {
+  return load(filePath, 0, 0);
+}
+
+bool BitPerfectAudioEngine::supportsNativeVirtualTracks() const { return true; }
+
+bool BitPerfectAudioEngine::load(const std::string &filePath,
+                                 uint64_t startTimeMs, uint64_t durationMs) {
   if (!m_impl || !m_impl->playerController) {
     return false;
   }
 
   std::string physicalPath = filePath;
   auto cuePos = physicalPath.find("#cue:");
-  if (cuePos != std::string::npos) {
+  const bool isCueTrack = (cuePos != std::string::npos);
+  if (isCueTrack) {
     physicalPath = physicalPath.substr(0, cuePos);
   }
 
   m_impl->currentFilePath = filePath;
   PicAudioEngine::Track track{QString::fromStdString(physicalPath)};
 
-  // Read metadata & audio specs via AudioLoader reader
-  if (auto reader = m_impl->audioLoader->loadReaderForTrack(track);
-      reader.reader) {
-    if (!reader.reader->readTrack(reader.input.source, track)) {
-      std::cerr << "[BitPerfectAudioAdapter] Warning: failed to probe track metadata via AudioLoader.\n";
+  // Read metadata & audio specs via AudioLoader readers (with automatic fallback)
+  if (!m_impl->audioLoader->readTrackMetadata(track)) {
+    std::cerr << "[BitPerfectAudioAdapter] Warning: failed to probe track metadata via AudioLoader.\n";
+  }
+
+  if (isCueTrack || startTimeMs > 0) {
+    track.setOffset(startTimeMs);
+    if (durationMs > 0) {
+      track.setDuration(durationMs);
+    } else if (track.duration() > startTimeMs) {
+      track.setDuration(track.duration() - startTimeMs);
     }
   }
 
@@ -491,27 +563,78 @@ BitPerfectAudioEngine::getFrequencyBands(size_t bandCount) const {
   }
 
   PicAudioEngine::VisualisationSession::SpectrumWindow spec;
-  uint64_t nowMs = m_impl->visSession->currentTimeMs();
-  constexpr int fftSize = 1024;
+  const uint64_t nowMs = m_impl->visSession->currentTimeMs();
+  constexpr int fftSize = 2048;
 
-  if (m_impl->visSession->getSpectrumWindowEndingAt(spec, nowMs, fftSize)) {
-    if (!spec.magnitudes.empty()) {
-      std::vector<float> bands(bandCount, 0.0f);
-      size_t totalBins = static_cast<size_t>(spec.binCount());
-      for (size_t i = 0; i < bandCount; ++i) {
-        size_t startBin = i * totalBins / bandCount;
-        size_t endBin = std::max(startBin + 1, (i + 1) * totalBins / bandCount);
-        float maxVal = 0.0f;
-        for (size_t b = startBin; b < endBin && b < totalBins; ++b) {
-          maxVal = std::max(maxVal, spec.magnitudes[b]);
+  std::vector<float> bands(bandCount, 0.0f);
+  bool hasSpectrum = false;
+
+  if (m_impl->visSession->getSpectrumWindowEndingAt(spec, nowMs, fftSize) &&
+      !spec.magnitudes.empty()) {
+    hasSpectrum = true;
+    const size_t totalBins = static_cast<size_t>(spec.binCount());
+    const float sampleRate =
+        spec.sampleRate > 0 ? static_cast<float>(spec.sampleRate) : 48000.0f;
+    const float nyquist = sampleRate * 0.5f;
+    const float minFreq = 25.0f;
+    const float maxFreq = std::min(19500.0f, nyquist);
+    const float hzPerBin = sampleRate / static_cast<float>(fftSize);
+    const float logSpan = std::log(maxFreq / minFreq);
+
+    for (size_t i = 0; i < bandCount; ++i) {
+      const float f0 = minFreq * std::exp(logSpan * static_cast<float>(i) /
+                                          static_cast<float>(bandCount));
+      const float f1 = minFreq * std::exp(logSpan * static_cast<float>(i + 1) /
+                                          static_cast<float>(bandCount));
+
+      size_t startBin = static_cast<size_t>(std::floor(f0 / hzPerBin));
+      size_t endBin = static_cast<size_t>(std::ceil(f1 / hzPerBin));
+      startBin = std::clamp(startBin, size_t{1}, totalBins - 1);
+      endBin = std::clamp(endBin, startBin + 1, totalBins);
+
+      // Blend peak and RMS energy per band for punchy yet smooth bars
+      float peakVal = 0.0f;
+      double sumSq = 0.0;
+      for (size_t b = startBin; b < endBin; ++b) {
+        const float m = spec.magnitudes[b];
+        if (m > peakVal) {
+          peakVal = m;
         }
-        bands[i] = std::clamp(maxVal, 0.0f, 1.0f);
+        sumSq += static_cast<double>(m) * static_cast<double>(m);
       }
-      return bands;
+      const float rmsVal = static_cast<float>(
+          std::sqrt(sumSq / static_cast<double>(endBin - startBin)));
+      const float mag = 0.65f * peakVal + 0.35f * rmsVal;
+
+      // Convert to dB (-60 dB floor) with mild perceptual high-frequency tilt
+      const float db = 20.0f * std::log10(std::max(mag, 1e-4f));
+      const float tiltDb =
+          (static_cast<float>(i) / static_cast<float>(std::max<size_t>(1, bandCount - 1))) *
+          6.0f;
+      const float normalized =
+          std::clamp((db + tiltDb + 60.0f) / 60.0f, 0.0f, 1.0f);
+      bands[i] = normalized;
     }
   }
 
-  return std::vector<float>(bandCount, 0.0f);
+  // Smooth attack/decay envelope (UI pull thread only)
+  std::lock_guard<std::mutex> lock(m_impl->visBandsMutex);
+  if (m_impl->smoothedBands.size() != bandCount) {
+    m_impl->smoothedBands.assign(bandCount, 0.0f);
+  }
+  for (size_t i = 0; i < bandCount; ++i) {
+    const float target = hasSpectrum ? bands[i] : 0.0f;
+    const float prev = m_impl->smoothedBands[i];
+    const float alpha = (target >= prev) ? 0.68f : 0.18f;
+    float next = prev + (target - prev) * alpha;
+    if (next < 0.001f) {
+      next = 0.0f;
+    }
+    m_impl->smoothedBands[i] = next;
+    bands[i] = next;
+  }
+
+  return bands;
 }
 
 std::vector<float>
@@ -1068,7 +1191,472 @@ float BitPerfectAudioEngine::getBufferFillPercentage() const {
 }
 
 std::string BitPerfectAudioEngine::getActiveDecoderName() const {
-  return "Direct In-Process / FFmpeg Native";
+  return "FFmpeg";
+}
+
+namespace {
+
+class PluginDspNode final : public PicAudioEngine::DspNode {
+public:
+  PluginDspNode(QString id, QString name,
+                std::shared_ptr<PluginDspBridgeState> state)
+      : m_id(std::move(id)), m_name(std::move(name)), m_state(std::move(state)) {
+    if (m_state && m_state->active.load(std::memory_order_acquire)) {
+      std::lock_guard<std::mutex> lock(m_state->lifecycleMutex);
+      if (m_state->vtable && m_state->vtable->create_instance) {
+        m_instance = m_state->vtable->create_instance(m_state->pluginHandle);
+        if (m_instance) {
+          m_state->liveInstances.push_back(m_instance);
+        }
+      }
+    }
+  }
+
+  ~PluginDspNode() override {
+    if (m_state && m_instance) {
+      std::lock_guard<std::mutex> lock(m_state->lifecycleMutex);
+      auto &live = m_state->liveInstances;
+      auto it = std::find(live.begin(), live.end(), m_instance);
+      if (it != live.end()) {
+        live.erase(it);
+        if (m_state->active.load(std::memory_order_acquire) &&
+            m_state->vtable && m_state->vtable->destroy_instance) {
+          m_state->vtable->destroy_instance(m_state->pluginHandle, m_instance);
+        }
+      }
+    }
+    m_instance = nullptr;
+  }
+
+  [[nodiscard]] QString name() const override { return m_name; }
+  [[nodiscard]] QString id() const override { return m_id; }
+
+  void prepare(const PicAudioEngine::AudioFormat &format) override {
+    m_sampleRate =
+        static_cast<uint32_t>(format.isValid() ? format.sampleRate() : 48000);
+    m_channels =
+        static_cast<uint32_t>(format.isValid() ? format.channelCount() : 2);
+    // Pre-allocate scratch buffer here so process() never allocates on RT thread
+    const size_t minSamples = static_cast<size_t>(std::max<uint32_t>(1, m_channels)) * 8192;
+    if (m_scratchF32.size() < minSamples) {
+      m_scratchF32.resize(minSamples, 0.0f);
+    }
+    if (m_state && m_state->active.load(std::memory_order_acquire) &&
+        m_instance) {
+      std::lock_guard<std::mutex> lock(m_state->lifecycleMutex);
+      if (m_state->vtable && m_state->vtable->prepare) {
+        m_state->vtable->prepare(m_instance, m_sampleRate, m_channels);
+      }
+    }
+  }
+
+  [[nodiscard]] PicAudioEngine::AudioFormat
+  outputFormat(const PicAudioEngine::AudioFormat &input) const override {
+    return input;
+  }
+
+  void reset() override {
+    if (m_state && m_state->active.load(std::memory_order_acquire) &&
+        m_instance) {
+      std::lock_guard<std::mutex> lock(m_state->lifecycleMutex);
+      if (m_state->vtable && m_state->vtable->reset) {
+        m_state->vtable->reset(m_instance);
+      }
+    }
+  }
+
+  void process(PicAudioEngine::ProcessingBufferList &chunks) override {
+    if (!isEnabled() || !m_instance || !m_state ||
+        !m_state->active.load(std::memory_order_acquire)) {
+      return;
+    }
+    const PicAudioDspVtable *vt = m_state->vtable;
+    if (!vt || !vt->process_f32) {
+      return;
+    }
+
+    const size_t chunkCount = chunks.count();
+    for (size_t c = 0; c < chunkCount; ++c) {
+      auto *buffer = chunks.item(c);
+      if (!buffer || !buffer->isValid()) {
+        continue;
+      }
+      auto span = buffer->data();
+      if (span.empty()) {
+        continue;
+      }
+      const uint32_t ch =
+          static_cast<uint32_t>(std::max(1, buffer->format().channelCount()));
+      const uint32_t sr =
+          static_cast<uint32_t>(std::max(1, buffer->format().sampleRate()));
+      const size_t totalFrames = static_cast<size_t>(std::max(0, buffer->frameCount()));
+      const size_t maxBlockFrames =
+          ch > 0 ? (m_scratchF32.size() / static_cast<size_t>(ch)) : 0;
+      if (maxBlockFrames == 0) {
+        continue;
+      }
+
+      size_t offsetFrames = 0;
+      while (offsetFrames < totalFrames) {
+        if (!m_state->active.load(std::memory_order_acquire)) {
+          return;
+        }
+        const size_t blockFrames = std::min(maxBlockFrames, totalFrames - offsetFrames);
+        const size_t blockSamples = blockFrames * static_cast<size_t>(ch);
+        const size_t baseSample = offsetFrames * static_cast<size_t>(ch);
+        for (size_t i = 0; i < blockSamples; ++i) {
+          m_scratchF32[i] = static_cast<float>(span[baseSample + i]);
+        }
+        vt->process_f32(m_instance, m_scratchF32.data(), blockFrames, sr, ch);
+        for (size_t i = 0; i < blockSamples; ++i) {
+          span[baseSample + i] = static_cast<double>(m_scratchF32[i]);
+        }
+        offsetFrames += blockFrames;
+      }
+    }
+  }
+
+  [[nodiscard]] int latencyFrames() const override {
+    if (m_state && m_state->active.load(std::memory_order_acquire) &&
+        m_instance && m_state->vtable && m_state->vtable->get_latency_frames) {
+      return std::max(
+          0, static_cast<int>(m_state->vtable->get_latency_frames(m_instance)));
+    }
+    return 0;
+  }
+
+private:
+  QString m_id;
+  QString m_name;
+  std::shared_ptr<PluginDspBridgeState> m_state;
+  PicAudioDspInstance m_instance{nullptr};
+  uint32_t m_sampleRate{48000};
+  uint32_t m_channels{2};
+  std::vector<float> m_scratchF32;
+};
+
+QStringList splitExtensionsCsv(const char *csv) {
+  QStringList list;
+  if (!csv) {
+    return list;
+  }
+  const QString raw = QString::fromUtf8(csv);
+  for (const auto &part : raw.split(QLatin1Char(','), Qt::SkipEmptyParts)) {
+    QString ext = part.trimmed().toLower();
+    while (ext.startsWith(QLatin1Char('.'))) {
+      ext.remove(0, 1);
+    }
+    if (!ext.isEmpty()) {
+      list.append(ext);
+    }
+  }
+  return list;
+}
+
+class PluginCodecDecoder final : public PicAudioEngine::AudioDecoder {
+public:
+  PluginCodecDecoder(PicAudioPluginHandle pluginHandle,
+                     const PicAudioCodecVtable *vtable)
+      : m_pluginHandle(pluginHandle), m_vtable(vtable) {}
+
+  ~PluginCodecDecoder() override { stop(); }
+
+  [[nodiscard]] QStringList extensions() const override {
+    if (m_vtable && m_vtable->get_extensions) {
+      return splitExtensionsCsv(m_vtable->get_extensions(m_pluginHandle));
+    }
+    return {};
+  }
+
+  [[nodiscard]] bool isSeekable() const override { return m_seekable; }
+  [[nodiscard]] int bitrate() const override { return m_bitrate; }
+
+  std::optional<PicAudioEngine::AudioFormat>
+  init(const PicAudioEngine::AudioSource &source,
+       const PicAudioEngine::Track & /*track*/,
+       DecoderOptions /*options*/) override {
+    stop();
+    if (!m_vtable || !m_vtable->open || source.filepath.isEmpty()) {
+      return std::nullopt;
+    }
+
+    PicAudioAudioFormat fmt{};
+    fmt.struct_size = sizeof(PicAudioAudioFormat);
+    const QByteArray utf8Path = source.filepath.toUtf8();
+    m_stream = m_vtable->open(m_pluginHandle, utf8Path.constData(), &fmt);
+    if (!m_stream || fmt.sample_rate == 0 || fmt.channels == 0) {
+      stop();
+      return std::nullopt;
+    }
+
+    m_seekable = (fmt.seekable != 0);
+    m_bitrate = static_cast<int>(fmt.bitrate);
+    m_format = PicAudioEngine::AudioFormat{
+        PicAudioEngine::SampleFormat::F32,
+        static_cast<int>(fmt.sample_rate),
+        static_cast<int>(fmt.channels)};
+    m_currentPosMs = 0;
+    return m_format;
+  }
+
+  void stop() override {
+    if (m_stream && m_vtable && m_vtable->close) {
+      m_vtable->close(m_pluginHandle, m_stream);
+    }
+    m_stream = nullptr;
+    m_format = {};
+    m_seekable = false;
+    m_currentPosMs = 0;
+  }
+
+  void seek(uint64_t pos) override {
+    if (m_stream && m_vtable && m_vtable->seek && m_seekable) {
+      if (m_vtable->seek(m_pluginHandle, m_stream, pos) != 0) {
+        m_currentPosMs = pos;
+      }
+    }
+  }
+
+  ReadResult readAudio(size_t bytes) override {
+    if (!m_stream || !m_vtable || !m_vtable->read_pcm_f32 ||
+        !m_format.isValid()) {
+      return ReadResult::endOfStream();
+    }
+
+    const size_t bytesPerFrame = static_cast<size_t>(m_format.bytesPerFrame());
+    const size_t maxFrames =
+        bytesPerFrame > 0 ? std::max<size_t>(1, bytes / bytesPerFrame) : 1024;
+    const size_t sampleCount =
+        maxFrames * static_cast<size_t>(m_format.channelCount());
+    if (m_readScratch.size() < sampleCount) {
+      m_readScratch.resize(sampleCount);
+    }
+
+    size_t framesRead = 0;
+    const PicAudioCodecReadStatus status = m_vtable->read_pcm_f32(
+        m_pluginHandle, m_stream, m_readScratch.data(), maxFrames, &framesRead);
+
+    if (status == PICAUDIO_CODEC_ERROR) {
+      return ReadResult::errorResult(QStringLiteral("Plugin codec read error"));
+    }
+    if (status == PICAUDIO_CODEC_EOF && framesRead == 0) {
+      return ReadResult::endOfStream();
+    }
+
+    const uint64_t startMs = m_currentPosMs;
+    const size_t byteCount = framesRead * bytesPerFrame;
+    m_currentPosMs +=
+        static_cast<uint64_t>(m_format.durationForFrames(static_cast<int>(framesRead)));
+
+    auto *rawBytes = reinterpret_cast<const uint8_t *>(m_readScratch.data());
+    return ReadResult::data(
+        PicAudioEngine::AudioBuffer{rawBytes, byteCount, m_format, startMs});
+  }
+
+  PicAudioEngine::AudioBuffer readBuffer(size_t bytes) override {
+    auto res = readAudio(bytes);
+    return (res.status == ReadStatus::DecodedAudio) ? std::move(res.buffer)
+                                                    : PicAudioEngine::AudioBuffer{};
+  }
+
+private:
+  PicAudioPluginHandle m_pluginHandle{nullptr};
+  const PicAudioCodecVtable *m_vtable{nullptr};
+  PicAudioCodecStream m_stream{nullptr};
+  PicAudioEngine::AudioFormat m_format;
+  bool m_seekable{false};
+  int m_bitrate{0};
+  uint64_t m_currentPosMs{0};
+  std::vector<float> m_readScratch;
+};
+
+class PluginCodecReader final : public PicAudioEngine::AudioReader {
+public:
+  PluginCodecReader(PicAudioPluginHandle pluginHandle,
+                    const PicAudioCodecVtable *vtable)
+      : m_pluginHandle(pluginHandle), m_vtable(vtable) {}
+
+  [[nodiscard]] QStringList extensions() const override {
+    if (m_vtable && m_vtable->get_extensions) {
+      return splitExtensionsCsv(m_vtable->get_extensions(m_pluginHandle));
+    }
+    return {};
+  }
+
+  [[nodiscard]] bool canReadCover() const override { return false; }
+  [[nodiscard]] bool canWriteMetaData() const override { return false; }
+
+  [[nodiscard]] bool readTrack(const PicAudioEngine::AudioSource &source,
+                               PicAudioEngine::Track &track) override {
+    if (!m_vtable || !m_vtable->probe_metadata || source.filepath.isEmpty()) {
+      return false;
+    }
+
+    PicAudioMetadataOutput meta{};
+    meta.struct_size = sizeof(PicAudioMetadataOutput);
+    const QByteArray utf8Path = source.filepath.toUtf8();
+    if (m_vtable->probe_metadata(m_pluginHandle, utf8Path.constData(), &meta) ==
+        0) {
+      return false;
+    }
+
+    if (meta.title[0] != '\0')
+      track.setTitle(QString::fromUtf8(meta.title));
+    if (meta.artist[0] != '\0')
+      track.setArtists({QString::fromUtf8(meta.artist)});
+    if (meta.album[0] != '\0')
+      track.setAlbum(QString::fromUtf8(meta.album));
+    if (meta.album_artist[0] != '\0')
+      track.setAlbumArtists({QString::fromUtf8(meta.album_artist)});
+    if (meta.genre[0] != '\0')
+      track.setGenres({QString::fromUtf8(meta.genre)});
+    if (meta.codec[0] != '\0')
+      track.setCodec(QString::fromUtf8(meta.codec));
+    if (meta.year > 0)
+      track.setYear(static_cast<int>(meta.year));
+    if (meta.track_number > 0)
+      track.setTrackNumber(QString::number(meta.track_number));
+    if (meta.disc_number > 0)
+      track.setDiscNumber(QString::number(meta.disc_number));
+    if (meta.sample_rate > 0)
+      track.setSampleRate(static_cast<int>(meta.sample_rate));
+    if (meta.bitrate > 0)
+      track.setBitrate(static_cast<int>(meta.bitrate));
+    if (meta.bit_depth > 0)
+      track.setBitDepth(static_cast<int>(meta.bit_depth));
+    if (meta.channels > 0)
+      track.setChannels(static_cast<int>(meta.channels));
+    if (meta.duration_ms > 0)
+      track.setDuration(meta.duration_ms);
+    return true;
+  }
+
+private:
+  PicAudioPluginHandle m_pluginHandle{nullptr};
+  const PicAudioCodecVtable *m_vtable{nullptr};
+};
+
+} // namespace
+
+bool BitPerfectAudioEngine::registerPluginDsp(
+    PicAudioPluginHandle pluginHandle, const PicAudioDspVtable *vtable) {
+  if (!m_impl || !m_impl->dspRegistry || !vtable || !vtable->dsp_id ||
+      !vtable->process_f32) {
+    return false;
+  }
+
+  const QString dspId = QString::fromUtf8(vtable->dsp_id);
+  const QString dspName =
+      vtable->dsp_name ? QString::fromUtf8(vtable->dsp_name) : dspId;
+
+  auto state = std::make_shared<PluginDspBridgeState>();
+  state->pluginHandle = pluginHandle;
+  state->vtable = vtable;
+
+  m_impl->dspRegistry->unregisterDsp(dspId);
+  m_impl->dspRegistry->registerDsp(
+      {.id = dspId,
+       .name = dspName,
+       .factory = [dspId, dspName, state]() {
+         return std::make_unique<PluginDspNode>(dspId, dspName, state);
+       }});
+
+  auto it = std::find_if(m_impl->pluginDsps.begin(), m_impl->pluginDsps.end(),
+                         [&dspId](const auto &e) { return e.id == dspId; });
+  if (it == m_impl->pluginDsps.end()) {
+    m_impl->pluginDsps.push_back(Impl::PluginDspEntry{
+        .id = dspId,
+        .name = dspName,
+        .instanceId = m_impl->nextPluginDspInstanceId++,
+        .state = state,
+        .enabled = true});
+  } else {
+    if (it->state) {
+      it->state->deactivate();
+    }
+    it->state = state;
+    it->enabled = true;
+  }
+
+  m_impl->applyDspChain();
+  return true;
+}
+
+void BitPerfectAudioEngine::unregisterPluginDsp(const std::string &dspId) {
+  if (!m_impl || !m_impl->dspRegistry) {
+    return;
+  }
+  const QString qId = QString::fromStdString(dspId);
+  for (auto &entry : m_impl->pluginDsps) {
+    if (entry.id == qId && entry.state) {
+      entry.state->deactivate();
+    }
+  }
+  std::erase_if(m_impl->pluginDsps,
+                [&qId](const auto &e) { return e.id == qId; });
+  m_impl->dspRegistry->unregisterDsp(qId);
+  m_impl->applyDspChain();
+}
+
+bool BitPerfectAudioEngine::registerPluginCodec(
+    const std::string &codecId, PicAudioPluginHandle pluginHandle,
+    const PicAudioCodecVtable *vtable) {
+  if (!m_impl || !m_impl->audioLoader || !vtable || !vtable->open ||
+      !vtable->read_pcm_f32 || !vtable->get_extensions) {
+    return false;
+  }
+
+  const QString name = QString::fromStdString(codecId);
+  auto state = std::make_shared<PluginCodecBridgeState>();
+  state->pluginHandle = pluginHandle;
+  state->vtable = vtable;
+
+  // Lower priority number (50) lets custom codec plugins handle their formats
+  m_impl->audioLoader->addDecoder(
+      name,
+      [state]() -> std::unique_ptr<PicAudioEngine::AudioDecoder> {
+        if (!state->active.load(std::memory_order_acquire)) {
+          return nullptr;
+        }
+        return std::make_unique<PluginCodecDecoder>(state->pluginHandle,
+                                                    state->vtable);
+      },
+      50);
+  if (vtable->probe_metadata) {
+    m_impl->audioLoader->addReader(
+        name,
+        [state]() -> std::unique_ptr<PicAudioEngine::AudioReader> {
+          if (!state->active.load(std::memory_order_acquire)) {
+            return nullptr;
+          }
+          return std::make_unique<PluginCodecReader>(state->pluginHandle,
+                                                     state->vtable);
+        },
+        50);
+  }
+  m_impl->audioLoader->setDecoderEnabled(name, true);
+  m_impl->audioLoader->setReaderEnabled(name, true);
+  m_impl->registeredCodecs.emplace_back(codecId, state);
+  return true;
+}
+
+void BitPerfectAudioEngine::unregisterPluginCodec(const std::string &codecId) {
+  if (!m_impl || !m_impl->audioLoader) {
+    return;
+  }
+  const QString name = QString::fromStdString(codecId);
+  m_impl->audioLoader->setDecoderEnabled(name, false);
+  m_impl->audioLoader->setReaderEnabled(name, false);
+  for (auto &pair : m_impl->registeredCodecs) {
+    if (pair.first == codecId && pair.second) {
+      pair.second->active.store(false, std::memory_order_release);
+      std::lock_guard<std::mutex> lock(pair.second->lifecycleMutex);
+      pair.second->vtable = nullptr;
+      pair.second->pluginHandle = nullptr;
+    }
+  }
+  std::erase_if(m_impl->registeredCodecs,
+                [&codecId](const auto &p) { return p.first == codecId; });
 }
 
 PicAudioEngine::EngineHandler *BitPerfectAudioEngine::engineHandler() const {

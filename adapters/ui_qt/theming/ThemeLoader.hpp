@@ -253,6 +253,8 @@ public slots:
   [[nodiscard]] QStringList themeSearchPaths() const;
   void setCustomColorToken(const QString &tokenName, const QString &hexColor);
   void applyColorOverrides(const QMap<QString, QString> &colorOverrides);
+  void setPluginColorOverrides(const QMap<QString, QString> &colorOverrides);
+  [[nodiscard]] QString getColorToken(const QString &tokenName) const;
 
 signals:
   void themeChanged();
@@ -268,6 +270,7 @@ private:
   [[nodiscard]] QStringList getThemeSearchPaths() const;
 
   ThemeTokens m_tokens;
+  ThemeTokens m_baseTokens;
   qreal m_uiScale{1.15};
   QString m_densityPreset{"Comfortable"};
   QString m_activeThemeFilePath;

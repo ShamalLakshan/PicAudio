@@ -381,7 +381,7 @@ bool SqliteDatabaseAdapter::saveTracks(const std::vector<core::Track> &tracks) {
             play_count=CASE WHEN excluded.play_count > 0 THEN excluded.play_count ELSE tracks.play_count END,
             skip_count=CASE WHEN excluded.skip_count > 0 THEN excluded.skip_count ELSE tracks.skip_count END,
             last_played=CASE WHEN excluded.last_played > 0 THEN excluded.last_played ELSE tracks.last_played END,
-            comment=CASE WHEN excluded.comment != '' THEN excluded.comment ELSE tracks.comment END;
+            comment=excluded.comment;
     )";
 
   sqlite3_stmt *stmt = nullptr;
@@ -747,8 +747,7 @@ std::vector<core::Album> SqliteDatabaseAdapter::getAllAlbums() {
       a.qualityBadge = "Hi-Res Lossless";
     } else if (a.primaryCodec == "DSD") {
       a.qualityBadge = "DSD";
-    } else if (a.primaryCodec == "FLAC" || a.primaryCodec == "WAV" ||
-               a.primaryCodec == "ALAC" || a.primaryCodec == "AIFF") {
+    } else if (core::Album::isLosslessCodec(a.primaryCodec)) {
       a.qualityBadge = "Lossless";
     } else {
       a.qualityBadge = "Standard";
@@ -955,8 +954,7 @@ core::Album SqliteDatabaseAdapter::getUntaggedAlbumSummary() {
 
   if (summary.maxSampleRate >= 88200 || summary.maxBitDepth >= 24) {
     summary.qualityBadge = "Hi-Res Lossless";
-  } else if (summary.primaryCodec == "FLAC" || summary.primaryCodec == "WAV" ||
-             summary.primaryCodec == "ALAC" || summary.primaryCodec == "AIFF") {
+  } else if (core::Album::isLosslessCodec(summary.primaryCodec)) {
     summary.qualityBadge = "Lossless";
   } else {
     summary.qualityBadge = "Mixed";

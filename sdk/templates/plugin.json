@@ -1,0 +1,13 @@
+{
+  "id": "com.example.sample_reporter",
+  "name": "Sample Playback Reporter",
+  "version": "1.0.0",
+  "author": "Third-Party Developer",
+  "description": "Minimal pure-C headless plugin demonstrating playback events, scrobbling, and persistent host settings.",
+  "targetApiVersion": "2.0.0",
+  "entryPoint": "sample_plugin.so",
+  "capabilities": [
+    "playback_events",
+    "scrobbler"
+  ]
+}

@@ -183,7 +183,7 @@ Item {
 
                         Item { height: Math.round(4 * Theme.uiScale); width: 1 }
 
-                        // Quality & Audiophile Badges Row
+                        // Format Badges Row
                         Flow {
                             Layout.fillWidth: true
                             spacing: Math.round(6 * Theme.uiScale)
@@ -313,12 +313,14 @@ Item {
 
                             Text {
                                 text: {
-                                    if (root.visualizerStyle === 0) {
-                                        return qsTr("REAL-TIME FLUID HARMONIC WAVEFORM");
-                                    } else if (bridge.activeVisualizerName.length > 0) {
-                                        return qsTr("%1 • MULTI-BAND SPECTRUM").arg(bridge.activeVisualizerName.toUpperCase());
-                                    } else {
-                                        return qsTr("REAL-TIME MULTI-BAND SPECTRUM EQUALIZER");
+                                    switch (root.visualizerStyle) {
+                                    case 0: return qsTr("WAVEFORM");
+                                    case 2: return qsTr("MIRROR SPECTRUM");
+                                    case 3: return qsTr("RADIAL SPECTRUM");
+                                    default:
+                                        return bridge.activeVisualizerName.length > 0
+                                            ? bridge.activeVisualizerName.toUpperCase()
+                                            : qsTr("SPECTRUM");
                                     }
                                 }
                                 font.pixelSize: Math.round(10 * Theme.uiScale)
@@ -340,7 +342,15 @@ Item {
                                 Text {
                                     id: vizStyleTxt
                                     anchors.centerIn: parent
-                                    text: root.visualizerStyle === 0 ? "Wave" : "Bars"
+                                    text: {
+                                        switch (root.visualizerStyle) {
+                                        case 0: return "Wave";
+                                        case 1: return "Spectrum";
+                                        case 2: return "Mirror";
+                                        case 3: return "Radial";
+                                        default: return "Spectrum";
+                                        }
+                                    }
                                     font.pixelSize: Math.round(10 * Theme.uiScale)
                                     font.bold: true
                                     color: Theme.accent
@@ -351,7 +361,7 @@ Item {
                                     anchors.fill: parent
                                     hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
-                                    onClicked: root.visualizerStyle = (root.visualizerStyle === 0) ? 1 : 0
+                                    onClicked: root.visualizerStyle = (root.visualizerStyle + 1) % 4
                                 }
 
                                 ToolTip.visible: vizMouse.containsMouse
@@ -389,7 +399,7 @@ Item {
                             }
 
                             Text {
-                                text: bridge.isPlaying ? "60 FPS • Real-Time Engine" : "Playback Suspended"
+                                text: bridge.isPlaying ? qsTr("Playing") : qsTr("Idle")
                                 font.pixelSize: Math.round(10 * Theme.uiScale)
                                 color: bridge.isPlaying ? Theme.accent : Theme.textMuted
                             }

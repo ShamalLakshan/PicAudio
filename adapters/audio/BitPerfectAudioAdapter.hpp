@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/ports/IAudioEnginePort.hpp"
+#include <picaudio/plugin/picaudio_plugin.h>
 
 #include <memory>
 #include <string>
@@ -38,6 +39,9 @@ public:
   // Lifecycle & Playback Controls
   bool initialize(uint32_t sampleRate = 44100, uint8_t channels = 2) override;
   bool load(const std::string &filePath) override;
+  bool supportsNativeVirtualTracks() const override;
+  bool load(const std::string &filePath, uint64_t startTimeMs,
+            uint64_t durationMs) override;
   bool play() override;
   bool pause() override;
   bool stop() override;
@@ -141,6 +145,32 @@ public:
   // Diagnostics
   float getBufferFillPercentage() const override;
   std::string getActiveDecoderName() const override;
+
+  // External plugin DSP & Codec bridges
+  /**
+   * @brief Register a third-party C ABI DSP node into the engine DSP chain.
+   * @return True if registered successfully.
+   */
+  bool registerPluginDsp(PicAudioPluginHandle pluginHandle,
+                         const PicAudioDspVtable *vtable);
+
+  /**
+   * @brief Remove a previously registered plugin DSP node by id.
+   */
+  void unregisterPluginDsp(const std::string &dspId);
+
+  /**
+   * @brief Register a third-party C ABI codec as both decoder and reader.
+   * @return True if registered successfully.
+   */
+  bool registerPluginCodec(const std::string &codecId,
+                           PicAudioPluginHandle pluginHandle,
+                           const PicAudioCodecVtable *vtable);
+
+  /**
+   * @brief Disable/unregister a previously registered plugin codec.
+   */
+  void unregisterPluginCodec(const std::string &codecId);
 
   // Direct reference to underlying engine controllers
   PicAudioEngine::EngineHandler *engineHandler() const;

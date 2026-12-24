@@ -44,16 +44,28 @@ Rectangle {
             }
             MenuSeparator {}
             MenuItem {
-                text: "Bars / Spectrum Mode"
+                text: "Spectrum Bars Mode"
                 checkable: true
                 checked: bridge.visualizerStyle === 1
                 onTriggered: bridge.setVisualizerStyle(1)
+            }
+            MenuItem {
+                text: "Mirror Bars Mode"
+                checkable: true
+                checked: bridge.visualizerStyle === 2
+                onTriggered: bridge.setVisualizerStyle(2)
             }
             MenuItem {
                 text: "Fluid Waveform Mode"
                 checkable: true
                 checked: bridge.visualizerStyle === 0
                 onTriggered: bridge.setVisualizerStyle(0)
+            }
+            MenuItem {
+                text: "Radial Pulse Mode"
+                checkable: true
+                checked: bridge.visualizerStyle === 3
+                onTriggered: bridge.setVisualizerStyle(3)
             }
         }
 

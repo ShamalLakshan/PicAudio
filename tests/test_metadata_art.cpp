@@ -5,10 +5,13 @@
 #include "adapters/ui_qt/providers/AlbumArtImageProvider.hpp"
 #include "adapters/ui_qt/providers/ArtistArtImageProvider.hpp"
 #include "adapters/ui_qt/providers/ArtistImageManager.hpp"
+#include "adapters/ui_qt/providers/CoverArtArchiveService.hpp"
 #include "adapters/ui_qt/providers/DeezerArtistImageService.hpp"
 #include "core/services/PlayerService.hpp"
 #include "mocks/MockAudioEnginePort.hpp"
 #include <QBuffer>
+#include <QCoreApplication>
+#include <QGuiApplication>
 #include <QImage>
 #include <filesystem>
 #include <fstream>
@@ -16,11 +19,22 @@
 
 namespace fs = std::filesystem;
 
+static void ensureMetadataTestGuiApp() {
+  qputenv("QT_QPA_PLATFORM", "offscreen");
+  if (!QCoreApplication::instance()) {
+    static int argc = 1;
+    static char appName[] = "picaudio_tests";
+    static char *argv[] = {appName, nullptr};
+    new QGuiApplication(argc, argv);
+  }
+}
+
 class MetadataArtTest : public ::testing::Test {
 protected:
   fs::path m_testDir;
 
   void SetUp() override {
+    ensureMetadataTestGuiApp();
     m_testDir = fs::temp_directory_path() / "picaudio_test_art";
     fs::remove_all(m_testDir);
     fs::create_directories(m_testDir);
@@ -80,22 +94,98 @@ TEST_F(MetadataArtTest, SupportsAllCommonAudioExtensionsCaseInsensitively) {
   EXPECT_TRUE(adapter.supportsFormat(".FLAC"));
   EXPECT_TRUE(adapter.supportsFormat(".mp3"));
   EXPECT_TRUE(adapter.supportsFormat(".MP3"));
+  EXPECT_TRUE(adapter.supportsFormat(".mp2"));
+  EXPECT_TRUE(adapter.supportsFormat(".mp1"));
   EXPECT_TRUE(adapter.supportsFormat(".m4a"));
   EXPECT_TRUE(adapter.supportsFormat(".M4A"));
+  EXPECT_TRUE(adapter.supportsFormat(".m4b"));
+  EXPECT_TRUE(adapter.supportsFormat(".m4r"));
   EXPECT_TRUE(adapter.supportsFormat(".alac"));
+  EXPECT_TRUE(adapter.supportsFormat(".aac"));
+  EXPECT_TRUE(adapter.supportsFormat(".adts"));
   EXPECT_TRUE(adapter.supportsFormat(".wav"));
+  EXPECT_TRUE(adapter.supportsFormat(".w64"));
   EXPECT_TRUE(adapter.supportsFormat(".aiff"));
+  EXPECT_TRUE(adapter.supportsFormat(".aif"));
+  EXPECT_TRUE(adapter.supportsFormat(".aifc"));
+  EXPECT_TRUE(adapter.supportsFormat(".caf"));
+  EXPECT_TRUE(adapter.supportsFormat(".au"));
+  EXPECT_TRUE(adapter.supportsFormat(".snd"));
   EXPECT_TRUE(adapter.supportsFormat(".ogg"));
   EXPECT_TRUE(adapter.supportsFormat(".oga"));
   EXPECT_TRUE(adapter.supportsFormat(".opus"));
   EXPECT_TRUE(adapter.supportsFormat(".spx"));
   EXPECT_TRUE(adapter.supportsFormat(".dsf"));
   EXPECT_TRUE(adapter.supportsFormat(".dff"));
+  EXPECT_TRUE(adapter.supportsFormat(".wsd"));
   EXPECT_TRUE(adapter.supportsFormat(".ape"));
   EXPECT_TRUE(adapter.supportsFormat(".wv"));
+  EXPECT_TRUE(adapter.supportsFormat(".tak"));
+  EXPECT_TRUE(adapter.supportsFormat(".tta"));
+  EXPECT_TRUE(adapter.supportsFormat(".shn"));
+  EXPECT_TRUE(adapter.supportsFormat(".mpc"));
   EXPECT_TRUE(adapter.supportsFormat(".wma"));
+  EXPECT_TRUE(adapter.supportsFormat(".asf"));
+  EXPECT_TRUE(adapter.supportsFormat(".mka"));
+  EXPECT_TRUE(adapter.supportsFormat(".weba"));
+  EXPECT_TRUE(adapter.supportsFormat(".webm"));
+  EXPECT_TRUE(adapter.supportsFormat(".ac3"));
+  EXPECT_TRUE(adapter.supportsFormat(".eac3"));
+  EXPECT_TRUE(adapter.supportsFormat(".dts"));
+  EXPECT_TRUE(adapter.supportsFormat(".mlp"));
+  EXPECT_TRUE(adapter.supportsFormat(".thd"));
   EXPECT_FALSE(adapter.supportsFormat(".txt"));
   EXPECT_FALSE(adapter.supportsFormat(".pdf"));
+  EXPECT_FALSE(adapter.supportsFormat(".jpg"));
+  EXPECT_FALSE(adapter.supportsFormat(".mkv"));
+  EXPECT_FALSE(adapter.supportsFormat(".avi"));
+}
+
+TEST_F(MetadataArtTest, AllowedFilterGroupsRestrictsSupportsFormat) {
+  adapters::TagLibMetadataAdapter adapter;
+  adapter.setAllowedFilterGroups({"FLAC", "OPUS"});
+  EXPECT_TRUE(adapter.supportsFormat(".flac"));
+  EXPECT_TRUE(adapter.supportsFormat(".opus"));
+  EXPECT_TRUE(adapter.supportsFormat(".cue"));
+  EXPECT_FALSE(adapter.supportsFormat(".mp3"));
+  EXPECT_FALSE(adapter.supportsFormat(".wav"));
+
+  adapter.setAllowedFilterGroups({});
+  EXPECT_TRUE(adapter.supportsFormat(".mp3"));
+  EXPECT_TRUE(adapter.supportsFormat(".wav"));
+}
+
+TEST_F(MetadataArtTest, ExtractRejectsZeroByteAndCorruptFiles) {
+  adapters::TagLibMetadataAdapter adapter;
+  fs::path emptyFlac = m_testDir / "empty.flac";
+  fs::path corruptMp3 = m_testDir / "corrupt.mp3";
+  fs::path corruptDsf = m_testDir / "corrupt.dsf";
+
+  writeDummyFile(emptyFlac, {});
+  writeDummyFile(corruptMp3, {'N', 'O', 'T', '_', 'A', 'U', 'D', 'I', 'O'});
+  writeDummyFile(corruptDsf, {'D', 'S', 'D', ' ', 0, 0, 0, 0});
+
+  EXPECT_FALSE(adapter.extract(emptyFlac.string()).has_value());
+  EXPECT_FALSE(adapter.extract(corruptMp3.string()).has_value());
+  EXPECT_FALSE(adapter.extract(corruptDsf.string()).has_value());
+}
+
+TEST_F(MetadataArtTest, AlbumIsLosslessCodecCoversAllLosslessFormats) {
+  EXPECT_TRUE(core::Album::isLosslessCodec("FLAC"));
+  EXPECT_TRUE(core::Album::isLosslessCodec("WAV"));
+  EXPECT_TRUE(core::Album::isLosslessCodec("ALAC"));
+  EXPECT_TRUE(core::Album::isLosslessCodec("AIFF"));
+  EXPECT_TRUE(core::Album::isLosslessCodec("APE"));
+  EXPECT_TRUE(core::Album::isLosslessCodec("WAVPACK"));
+  EXPECT_TRUE(core::Album::isLosslessCodec("TAK"));
+  EXPECT_TRUE(core::Album::isLosslessCodec("TTA"));
+  EXPECT_TRUE(core::Album::isLosslessCodec("SHN"));
+  EXPECT_TRUE(core::Album::isLosslessCodec("WMA LOSSLESS"));
+  EXPECT_TRUE(core::Album::isLosslessCodec("MLP"));
+  EXPECT_TRUE(core::Album::isLosslessCodec("TRUEHD"));
+  EXPECT_FALSE(core::Album::isLosslessCodec("MP3"));
+  EXPECT_FALSE(core::Album::isLosslessCodec("OPUS"));
+  EXPECT_FALSE(core::Album::isLosslessCodec("AAC"));
 }
 
 TEST_F(MetadataArtTest, DiscoversMixedCaseFolderArtwork) {
@@ -421,9 +511,9 @@ TEST_F(MetadataArtTest, ImageProviderCachesBothAlbumIdAndArtHash) {
   provider.requestPixmap("alb_Sample Album_Sample Artist", &sz,
                          QSize(200, 200));
 
-  // Both alb_Sample Album_Sample Artist.jpg and <hash>.jpg should be written
-  EXPECT_TRUE(fs::exists(cacheDir / "alb_Sample Album_Sample Artist.jpg"));
-  EXPECT_TRUE(fs::exists(cacheDir / (hash + ".jpg")));
+  // Cache files use the magic-byte-verified extension (.png for PNG payloads)
+  EXPECT_TRUE(fs::exists(cacheDir / "alb_Sample Album_Sample Artist.png"));
+  EXPECT_TRUE(fs::exists(cacheDir / (hash + ".png")));
 }
 
 TEST_F(MetadataArtTest,
@@ -462,8 +552,8 @@ TEST_F(MetadataArtTest,
   QSize sz;
   provider.requestPixmap("alb_Legacy Album_Solo Artist", &sz, QSize(200, 200));
 
-  EXPECT_TRUE(fs::exists(cacheDir / "alb_Legacy Album_Solo Artist.jpg"));
-  EXPECT_TRUE(fs::exists(cacheDir / (artOpt->artHash + ".jpg")));
+  EXPECT_TRUE(fs::exists(cacheDir / "alb_Legacy Album_Solo Artist.png"));
+  EXPECT_TRUE(fs::exists(cacheDir / (artOpt->artHash + ".png")));
 }
 
 TEST_F(MetadataArtTest, ExtractsArtworkFromOpusXiphComment) {
@@ -685,4 +775,299 @@ TEST_F(MetadataArtTest, PlayerServiceVirtualTrackSeekAndPosition) {
   // Track duration should report virtual track duration (180s), not full
   // container
   EXPECT_EQ(player.getDurationMs(), 180000u);
+}
+
+TEST_F(MetadataArtTest, PlayerServiceNativeVirtualTrackNoDoubleOffset) {
+  struct NativeVirtualMockEngine : public tests::MockAudioEnginePort {
+    uint64_t m_loadedStartMs{0};
+    uint64_t m_loadedDurationMs{0};
+    int m_seekCalls{0};
+
+    bool supportsNativeVirtualTracks() const override { return true; }
+    bool load(const std::string &filePath, uint64_t startTimeMs,
+              uint64_t durationMs) override {
+      m_loadedFilePath = filePath;
+      m_loadedStartMs = startTimeMs;
+      m_loadedDurationMs = durationMs;
+      m_positionMs = 0;
+      return true;
+    }
+    bool seek(uint64_t positionMs) override {
+      ++m_seekCalls;
+      return tests::MockAudioEnginePort::seek(positionMs);
+    }
+  };
+
+  auto mockAudio = std::make_shared<NativeVirtualMockEngine>();
+  core::PlayerService player(mockAudio);
+
+  core::Track track3;
+  track3.id = "cue_trk_3";
+  track3.filePath = "/music/album.flac#cue:3";
+  track3.title = "Third Track";
+  track3.isVirtualTrack = true;
+  track3.startTimeMs = 120000;
+  track3.endTimeMs = 300000;
+  track3.durationMs = 180000;
+
+  player.play(track3);
+
+  EXPECT_EQ(mockAudio->m_loadedFilePath, track3.filePath);
+  EXPECT_EQ(mockAudio->m_loadedStartMs, 120000u);
+  EXPECT_EQ(mockAudio->m_loadedDurationMs, 180000u);
+  EXPECT_EQ(mockAudio->m_seekCalls, 0);
+  EXPECT_EQ(player.getPositionMs(), 0u);
+  EXPECT_EQ(player.getDurationMs(), 180000u);
+
+  // Seek and position queries remain track-relative without double-offsetting
+  player.seek(30000);
+  EXPECT_EQ(mockAudio->m_positionMs, 30000u);
+  mockAudio->m_positionMs = 45000;
+  EXPECT_EQ(player.getPositionMs(), 45000u);
+
+  // Session restore passes relative position without adding startTimeMs
+  mockAudio->m_seekCalls = 0;
+  player.restoreSession(track3, 15000, {}, {}, 0, {}, true);
+  EXPECT_EQ(mockAudio->m_loadedStartMs, 120000u);
+  EXPECT_EQ(mockAudio->m_seekCalls, 1);
+  EXPECT_EQ(mockAudio->m_positionMs, 15000u);
+}
+
+TEST_F(MetadataArtTest, CueSheetParserCompanionResolutionSupportsWiderFormats) {
+  fs::path albumDir = m_testDir / "cue_wider_album";
+  fs::create_directories(albumDir);
+
+  fs::path cafCompanion = albumDir / "HiRes_Live.caf";
+  writeDummyFile(cafCompanion, {1, 2, 3, 4});
+
+  fs::path cafCuePath = albumDir / "HiRes_Live.cue";
+  {
+    std::ofstream ofs(cafCuePath);
+    ofs << "FILE \"missing_source.wav\" WAVE\n"
+           "  TRACK 01 AUDIO\n"
+           "    TITLE \"Opening\"\n"
+           "    INDEX 01 00:00:00\n";
+  }
+
+  EXPECT_EQ(adapters::CueSheetParser::resolveAudioFile(cafCuePath.string(),
+                                                       "missing_source.wav"),
+            cafCompanion.string());
+
+  fs::path ttaDir = m_testDir / "cue_tta_album";
+  fs::create_directories(ttaDir);
+  fs::path ttaCompanion = ttaDir / "CDImage.tta";
+  writeDummyFile(ttaCompanion, {1, 2, 3, 4});
+
+  fs::path ttaCuePath = ttaDir / "CDImage.cue";
+  {
+    std::ofstream ofs(ttaCuePath);
+    ofs << "FILE \"CDImage.wav\" WAVE\n"
+           "  TRACK 01 AUDIO\n"
+           "    TITLE \"Track 01\"\n"
+           "    INDEX 01 00:00:00\n";
+  }
+
+  EXPECT_EQ(adapters::CueSheetParser::resolveAudioFile(ttaCuePath.string(),
+                                                       "CDImage.wav"),
+            ttaCompanion.string());
+}
+
+TEST_F(MetadataArtTest, CueSheetUpdateWritesAtomicallyWithBackup) {
+  fs::path albumDir = m_testDir / "cue_edit_album";
+  fs::path backupDir = m_testDir / "cue_backups";
+  fs::create_directories(albumDir);
+
+  fs::path audioPath = albumDir / "Album.flac";
+  writeDummyFile(audioPath, {1, 2, 3, 4});
+
+  fs::path cuePath = albumDir / "Album.cue";
+  const std::string originalCue =
+      "REM GENRE Rock\n"
+      "REM DATE 1999\n"
+      "PERFORMER \"Old Band\"\n"
+      "TITLE \"Old Album\"\n"
+      "FILE \"Album.flac\" WAVE\n"
+      "  TRACK 01 AUDIO\n"
+      "    TITLE \"First\"\n"
+      "    PERFORMER \"Old Band\"\n"
+      "    INDEX 01 00:00:00\n"
+      "  TRACK 02 AUDIO\n"
+      "    TITLE \"Second\"\n"
+      "    PERFORMER \"Old Band\"\n"
+      "    INDEX 00 03:00:00\n"
+      "    INDEX 01 03:02:00\n";
+  {
+    std::ofstream ofs(cuePath, std::ios::binary);
+    ofs << originalCue;
+  }
+
+  std::unordered_map<std::string, std::string> updates = {
+      {"title", "Renamed Second"},
+      {"artist", "Guest Performer"},
+      {"album", "Remastered Album"},
+      {"year", "2024"},
+      {"genre", "Jazz"}};
+  std::string err;
+  ASSERT_TRUE(adapters::CueSheetParser::updateCueTrackTags(
+      cuePath.string(), 2, updates, backupDir.string(), &err))
+      << err;
+
+  // Original backup saved once under backupDir
+  bool foundBackup = false;
+  for (const auto &entry : fs::directory_iterator(backupDir)) {
+    if (entry.path().extension() == ".orig") {
+      foundBackup = true;
+      std::ifstream bif(entry.path(), std::ios::binary);
+      std::string backupContent((std::istreambuf_iterator<char>(bif)),
+                                std::istreambuf_iterator<char>());
+      EXPECT_EQ(backupContent, originalCue);
+    }
+  }
+  EXPECT_TRUE(foundBackup);
+
+  // Parsed virtual tracks reflect edits and preserve INDEX timestamps
+  auto parsed = adapters::CueSheetParser::parseFile(cuePath.string(), 400000);
+  ASSERT_EQ(parsed.size(), 2u);
+  EXPECT_EQ(parsed[0].album, "Remastered Album");
+  EXPECT_EQ(parsed[0].genre, "Jazz");
+  EXPECT_EQ(parsed[0].year, 2024u);
+  EXPECT_EQ(parsed[0].title, "First");
+  EXPECT_EQ(parsed[1].title, "Renamed Second");
+  EXPECT_EQ(parsed[1].artist, "Guest Performer");
+  EXPECT_EQ(parsed[1].startTimeMs, 182000u);
+  EXPECT_EQ(parsed[0].endTimeMs, 180000u);
+}
+
+TEST_F(MetadataArtTest, TagLibWriteCoverArtRoundTripAndCueSupport) {
+  ensureMetadataTestGuiApp();
+
+  // Build a valid tiny PNG image buffer via QImage
+  QImage img(16, 16, QImage::Format_RGBA8888);
+  img.fill(QColor(220, 60, 80, 255));
+  QByteArray pngBytes;
+  {
+    QBuffer buf(&pngBytes);
+    ASSERT_TRUE(buf.open(QIODevice::WriteOnly));
+    ASSERT_TRUE(img.save(&buf, "PNG"));
+  }
+  std::vector<uint8_t> imgData(pngBytes.begin(), pngBytes.end());
+
+  const std::vector<std::pair<std::string, std::string>> formats = {
+      {"test.flac", "flac"}, {"test.mp3", "libmp3lame"},
+      {"test.wav", "pcm_s16le"}, {"test.aiff", "pcm_s16be"},
+      {"test.m4a", "aac"}, {"test.ogg", "libvorbis"}};
+
+  adapters::TagLibMetadataAdapter adapter;
+  adapter.setArtworkPriority(true);
+
+  int testedCount = 0;
+  for (const auto &[filename, codec] : formats) {
+    fs::path outPath = m_testDir / filename;
+    std::string cmd = "ffmpeg -y -loglevel error -f lavfi -i anullsrc=r=44100:cl=stereo -t 0.5 -c:a " +
+                      codec + " \"" + outPath.string() + "\"";
+    if (std::system(cmd.c_str()) != 0 || !fs::exists(outPath)) {
+      continue; // Codec encoder may not be installed in this environment
+    }
+    ++testedCount;
+
+    std::string err;
+    EXPECT_TRUE(adapter.writeCoverArt(outPath.string(), imgData, "image/png", &err))
+        << filename << ": " << err;
+
+    auto art = adapter.extractArtwork(outPath.string());
+    ASSERT_TRUE(art.has_value()) << filename;
+    EXPECT_EQ(art->mimeType, "image/png") << filename;
+    EXPECT_EQ(art->data, imgData) << filename;
+
+    // Verify tag clearing works (comment + year + trackNumber)
+    EXPECT_TRUE(adapter.writeTags(
+        outPath.string(),
+        {{"title", "Test Song"}, {"comment", "Note"}, {"year", "2020"}, {"trackNumber", "3"}},
+        &err))
+        << filename << ": " << err;
+    EXPECT_TRUE(adapter.writeTags(
+        outPath.string(),
+        {{"comment", ""}, {"year", ""}, {"trackNumber", "0"}},
+        &err))
+        << filename << ": " << err;
+    auto extracted = adapter.extract(outPath.string());
+    ASSERT_TRUE(extracted.has_value()) << filename;
+    EXPECT_TRUE(extracted->comment.empty()) << filename;
+    EXPECT_EQ(extracted->year, 0u) << filename;
+    EXPECT_EQ(extracted->trackNumber, 0u) << filename;
+
+    // Remove artwork cleanly
+    EXPECT_TRUE(adapter.removeCoverArt(outPath.string(), &err))
+        << filename << ": " << err;
+    auto removed = adapter.extractArtwork(outPath.string());
+    EXPECT_FALSE(removed.has_value()) << filename;
+
+    // Embedding via #cue:<n> path writes to container; writeTags rejects #cue:<n>
+    const std::string cueVirtualPath = outPath.string() + "#cue:2";
+    EXPECT_TRUE(adapter.writeCoverArt(cueVirtualPath, imgData, "image/png", &err))
+        << filename << ": " << err;
+    EXPECT_TRUE(adapter.extractArtwork(outPath.string()).has_value()) << filename;
+    EXPECT_FALSE(adapter.writeTags(cueVirtualPath, {{"title", "No"}}, &err));
+  }
+  EXPECT_GT(testedCount, 0);
+}
+
+TEST_F(MetadataArtTest, SqliteAllowsClearingTrackComment) {
+  adapters::SqliteDatabaseAdapter db;
+  std::string dbPath = (m_testDir / "test_clear_comment.db").string();
+  ASSERT_TRUE(db.initialize(dbPath));
+
+  core::Track t;
+  t.id = "trk_comment";
+  t.filePath = "/music/comment.flac";
+  t.title = "Song";
+  t.artist = "Artist";
+  t.album = "Album";
+  t.comment = "Initial note";
+  ASSERT_TRUE(db.saveTrack(t));
+
+  t.comment.clear();
+  ASSERT_TRUE(db.saveTrack(t));
+
+  auto loaded = db.getTrackById("trk_comment");
+  ASSERT_TRUE(loaded.has_value());
+  EXPECT_TRUE(loaded->comment.empty());
+}
+
+TEST_F(MetadataArtTest, CoverArtArchiveParsesMusicBrainzJsonAndPrioritizesFrontCover) {
+  const QByteArray sampleJson = R"JSON({
+    "releases": [
+      {
+        "id": "rel-no-art",
+        "title": "No Art Edition",
+        "date": "2021-05-01",
+        "country": "US",
+        "track-count": 10,
+        "artist-credit": [{"name": "Artist A"}],
+        "media": [{"format": "CD"}],
+        "cover-art-archive": {"front": false}
+      },
+      {
+        "id": "rel-with-art",
+        "title": "Cover Edition",
+        "date": "2022",
+        "country": "JP",
+        "track-count": 12,
+        "artist-credit": [{"name": "Artist A", "joinphrase": " & "}, {"name": "Artist B"}],
+        "media": [{"format": "Vinyl"}],
+        "cover-art-archive": {"front": true}
+      }
+    ]
+  })JSON";
+
+  const auto parsed =
+      adapters::CoverArtArchiveService::parseMusicBrainzReleases(sampleJson);
+  ASSERT_EQ(parsed.size(), 2);
+  EXPECT_EQ(parsed[0].mbid, "rel-with-art");
+  EXPECT_TRUE(parsed[0].hasFrontCover);
+  EXPECT_EQ(parsed[0].artist, "Artist A & Artist B");
+  EXPECT_EQ(parsed[0].year, "2022");
+  EXPECT_EQ(parsed[0].country, "JP");
+  EXPECT_EQ(parsed[0].format, "Vinyl");
+  EXPECT_EQ(parsed[1].mbid, "rel-no-art");
 }

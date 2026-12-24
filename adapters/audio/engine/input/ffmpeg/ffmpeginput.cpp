@@ -71,9 +71,14 @@ bool isRecoverableDecodeError(int error)
 
 QStringList fileExtensions(bool allSupported)
 {
-    QStringList extensions{u"mp1"_s,  u"mp2"_s, u"mp3"_s,  u"ogg"_s, u"opus"_s, u"oga"_s, u"m4a"_s,  u"m4b"_s,
-                           u"wav"_s,  u"wv"_s,  u"flac"_s, u"wma"_s, u"asf"_s,  u"mpc"_s, u"aiff"_s, u"ape"_s,
-                           u"webm"_s, u"mp4"_s, u"mka"_s,  u"dsf"_s, u"dff"_s,  u"tak"_s, u"tta"_s};
+    QStringList extensions{
+        u"mp1"_s,  u"mp2"_s,  u"mp3"_s,  u"mpa"_s,  u"ogg"_s,  u"opus"_s, u"oga"_s,  u"spx"_s,
+        u"m4a"_s,  u"m4b"_s,  u"m4r"_s,  u"mp4"_s,  u"aac"_s,  u"adts"_s, u"alac"_s, u"wav"_s,
+        u"w64"_s,  u"wv"_s,   u"flac"_s, u"wma"_s,  u"asf"_s,  u"mpc"_s,  u"mp+"_s,  u"mpp"_s,
+        u"aiff"_s, u"aif"_s,  u"aifc"_s, u"caf"_s,  u"au"_s,   u"snd"_s,  u"ape"_s,  u"webm"_s,
+        u"weba"_s, u"mka"_s,  u"dsf"_s,  u"dff"_s,  u"wsd"_s,  u"tak"_s,  u"tta"_s,  u"shn"_s,
+        u"mlp"_s,  u"thd"_s,  u"ac3"_s,  u"eac3"_s, u"ec3"_s,  u"dts"_s,  u"dtshd"_s, u"amr"_s,
+        u"awb"_s,  u"oma"_s,  u"vqf"_s,  u"voc"_s};
 
     if(!allSupported) {
         return extensions;
@@ -110,9 +115,12 @@ QString getCodec(AVCodecID codec)
 {
     switch(codec) {
         case AV_CODEC_ID_AAC:
+        case AV_CODEC_ID_AAC_LATM:
             return u"AAC"_s;
         case AV_CODEC_ID_ALAC:
             return u"ALAC"_s;
+        case AV_CODEC_ID_MP1:
+            return u"MP1"_s;
         case AV_CODEC_ID_MP2:
             return u"MP2"_s;
         case AV_CODEC_ID_MP3:
@@ -121,20 +129,65 @@ QString getCodec(AVCodecID codec)
             return u"WavPack"_s;
         case AV_CODEC_ID_FLAC:
             return u"FLAC"_s;
+        case AV_CODEC_ID_APE:
+            return u"Monkey's Audio"_s;
         case AV_CODEC_ID_TAK:
             return u"TAK"_s;
         case AV_CODEC_ID_TTA:
             return u"TTA"_s;
+        case AV_CODEC_ID_SHORTEN:
+            return u"Shorten"_s;
+        case AV_CODEC_ID_MLP:
+            return u"MLP"_s;
+        case AV_CODEC_ID_TRUEHD:
+            return u"TrueHD"_s;
         case AV_CODEC_ID_OPUS:
             return u"Opus"_s;
         case AV_CODEC_ID_VORBIS:
             return u"Vorbis"_s;
+        case AV_CODEC_ID_SPEEX:
+            return u"Speex"_s;
+        case AV_CODEC_ID_MUSEPACK7:
+        case AV_CODEC_ID_MUSEPACK8:
+            return u"MPC"_s;
+        case AV_CODEC_ID_WMAV1:
         case AV_CODEC_ID_WMAV2:
+        case AV_CODEC_ID_WMAPRO:
+        case AV_CODEC_ID_WMAVOICE:
             return u"WMA"_s;
+        case AV_CODEC_ID_WMALOSSLESS:
+            return u"WMA Lossless"_s;
+        case AV_CODEC_ID_AC3:
+            return u"AC3"_s;
+        case AV_CODEC_ID_EAC3:
+            return u"E-AC3"_s;
         case AV_CODEC_ID_DTS:
             return u"DTS"_s;
-        default:
+        case AV_CODEC_ID_DSD_LSBF:
+        case AV_CODEC_ID_DSD_MSBF:
+        case AV_CODEC_ID_DSD_LSBF_PLANAR:
+        case AV_CODEC_ID_DSD_MSBF_PLANAR:
+        case AV_CODEC_ID_DST:
+            return u"DSD"_s;
+        case AV_CODEC_ID_AMR_NB:
+        case AV_CODEC_ID_AMR_WB:
+            return u"AMR"_s;
+        case AV_CODEC_ID_ATRAC1:
+        case AV_CODEC_ID_ATRAC3:
+        case AV_CODEC_ID_ATRAC3P:
+        case AV_CODEC_ID_ATRAC3AL:
+        case AV_CODEC_ID_ATRAC3PAL:
+        case AV_CODEC_ID_ATRAC9:
+            return u"ATRAC"_s;
+        case AV_CODEC_ID_TWINVQ:
+            return u"TwinVQ"_s;
+        default: {
+            const char* name = avcodec_get_name(codec);
+            if(name && std::strncmp(name, "pcm_", 4) == 0) {
+                return u"PCM"_s;
+            }
             return {};
+        }
     }
 }
 
@@ -146,9 +199,23 @@ bool isLossless(AVCodecID codec)
         case AV_CODEC_ID_FLAC:
         case AV_CODEC_ID_TAK:
         case AV_CODEC_ID_TTA:
+        case AV_CODEC_ID_APE:
+        case AV_CODEC_ID_SHORTEN:
+        case AV_CODEC_ID_WMALOSSLESS:
+        case AV_CODEC_ID_MLP:
+        case AV_CODEC_ID_TRUEHD:
+        case AV_CODEC_ID_ATRAC3AL:
+        case AV_CODEC_ID_ATRAC3PAL:
+        case AV_CODEC_ID_DST:
+        case AV_CODEC_ID_DSD_LSBF:
+        case AV_CODEC_ID_DSD_MSBF:
+        case AV_CODEC_ID_DSD_LSBF_PLANAR:
+        case AV_CODEC_ID_DSD_MSBF_PLANAR:
             return true;
-        default:
-            return false;
+        default: {
+            const char* name = avcodec_get_name(codec);
+            return name && std::strncmp(name, "pcm_", 4) == 0;
+        }
     }
 }
 
@@ -1264,8 +1331,30 @@ bool FFmpegInputPrivate::setup(const AudioSource& source, std::stop_token abortT
     m_timeBase = m_stream.avStream()->time_base;
 
     if(createCodec(m_stream.avStream())) {
-        m_audioFormat = Utils::audioFormatFromCodec(m_stream.avStream()->codecpar, m_codec.context()->sample_fmt);
-        return true;
+        const auto* codecPar = m_stream.avStream()->codecpar;
+        const AVSampleFormat effectiveFmt
+            = m_codec.context()->sample_fmt != AV_SAMPLE_FMT_NONE
+                ? m_codec.context()->sample_fmt
+                : static_cast<AVSampleFormat>(codecPar->format);
+        if(effectiveFmt == AV_SAMPLE_FMT_NONE) {
+            return false;
+        }
+        m_audioFormat = Utils::audioFormatFromCodec(m_stream.avStream()->codecpar, effectiveFmt);
+        if(m_codec.context()->sample_rate > 0) {
+            m_audioFormat.setSampleRate(m_codec.context()->sample_rate);
+        }
+        if(m_audioFormat.channelCount() <= 0) {
+#if OLD_CHANNEL_LAYOUT
+            if(m_codec.context()->channels > 0) {
+                m_audioFormat.setChannelCount(m_codec.context()->channels);
+            }
+#else
+            if(m_codec.context()->ch_layout.nb_channels > 0) {
+                m_audioFormat.setChannelCount(m_codec.context()->ch_layout.nb_channels);
+            }
+#endif
+        }
+        return m_audioFormat.isValid();
     }
 
     return false;
@@ -2055,7 +2144,25 @@ bool FFmpegReader::readTrack(const AudioSource& source, Track& track)
         return {};
     }
 
-    const auto format = Utils::audioFormatFromCodec(p->m_stream.avStream()->codecpar, avCodecContext->sample_fmt);
+    const AVSampleFormat effectiveFmt
+        = avCodecContext->sample_fmt != AV_SAMPLE_FMT_NONE
+            ? avCodecContext->sample_fmt
+            : static_cast<AVSampleFormat>(codecPar->format);
+    auto format = Utils::audioFormatFromCodec(p->m_stream.avStream()->codecpar, effectiveFmt);
+    if(avCodecContext->sample_rate > 0) {
+        format.setSampleRate(avCodecContext->sample_rate);
+    }
+    if(format.channelCount() <= 0) {
+#if OLD_CHANNEL_LAYOUT
+        if(avCodecContext->channels > 0) {
+            format.setChannelCount(avCodecContext->channels);
+        }
+#else
+        if(avCodecContext->ch_layout.nb_channels > 0) {
+            format.setChannelCount(avCodecContext->ch_layout.nb_channels);
+        }
+#endif
+    }
 
     track.setCodec(getCodec(codecPar->codec_id));
     track.setSampleRate(format.sampleRate());

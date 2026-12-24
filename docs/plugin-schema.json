@@ -50,17 +50,37 @@
       "items": {
         "type": "string",
         "enum": [
-          "visualizer",
+          "playback_events",
           "lyrics",
           "scrobbler",
+          "metadata_enricher",
+          "library_events",
           "dsp",
-          "library",
+          "visualizer",
           "theme",
-          "ui"
+          "ui",
+          "codec",
+          "settings",
+          "panel"
         ]
       },
       "uniqueItems": true,
       "description": "List of capability extensions implemented by the plugin."
+    },
+    "panels": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "title"],
+        "properties": {
+          "id": { "type": "string" },
+          "title": { "type": "string" },
+          "description": { "type": "string" },
+          "defaultZoneId": { "type": "string" },
+          "preferredRefreshMs": { "type": "integer", "minimum": 0 }
+        }
+      },
+      "description": "Optional descriptors for host-rendered dockable panels (API v2.2)."
     },
     "actions": {
       "type": "array",

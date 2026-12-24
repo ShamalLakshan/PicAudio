@@ -14,7 +14,11 @@
 struct LayoutElement {
   QString elementId;
   QString name;
+  QString description;
   QString defaultZoneId;
+  QString pluginId;
+  QString panelId;
+  bool isPluginElement{false};
   bool isStacked{false};
   QString stackMode{"sub_tabs"}; // "sub_tabs" | "header_cycle"
   int activeStackIndex{0};
@@ -122,6 +126,9 @@ public:
   Q_INVOKABLE QVariantList getAllAvailableElements() const;
   Q_INVOKABLE bool hasElement(const QString &zoneId,
                               const QString &elementId) const;
+  Q_INVOKABLE bool isElementAvailable(const QString &elementId) const;
+
+  void syncPluginElements(const QVariantList &pluginPanelDescriptors);
 
   Q_INVOKABLE void assignElement(const QString &elementId,
                                  const QString &zoneId, int index = -1,
@@ -154,6 +161,7 @@ public:
   Q_INVOKABLE void resetToDefaultLayout();
   Q_INVOKABLE void saveLayoutProfile(const QString &profileName = "default");
   Q_INVOKABLE bool loadLayoutProfile(const QString &profileName = "default");
+  void setAutoSave(bool enabled);
 
 signals:
   void layoutChanged();
@@ -163,6 +171,7 @@ signals:
 private:
   void initializeDefaultZones();
   void registerAllModularElements();
+  void autoPersistIfEnabled();
   [[nodiscard]] LayoutZone *findZone(const QString &zoneId);
   [[nodiscard]] const LayoutZone *findZone(const QString &zoneId) const;
   [[nodiscard]] LayoutElement *findElement(const QString &elementId);
@@ -171,4 +180,5 @@ private:
   QMap<QString, LayoutElement> m_allElements;
   QVariantMap m_activeOverrides;
   QString m_currentPreset{"studio"};
+  bool m_autoSave{false};
 };

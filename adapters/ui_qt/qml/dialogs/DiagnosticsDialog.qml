@@ -278,7 +278,7 @@ Dialog {
 
                     DiagRow {
                         label: "Resampler"
-                        value: diag ? (diag.resamplerQuality || "Bit-Exact (No Resampling)") : "Bit-Exact"
+                        value: diag ? (diag.resamplerQuality || "None (Original Rate)") : "None"
                     }
 
                     DiagRow {
@@ -288,7 +288,7 @@ Dialog {
 
                     DiagRow {
                         label: "Active In-Process Decoder"
-                        value: diag && diag.activeDecoder ? diag.activeDecoder : "Direct In-Process / FLAC"
+                        value: diag && diag.activeDecoder ? diag.activeDecoder : "FFmpeg"
                     }
 
                     DiagRow {

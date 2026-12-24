@@ -147,6 +147,59 @@ TEST_F(Phase6UiTest, LayoutModelZonesAndStacking) {
   EXPECT_TRUE(layoutModel->isFloatingWindowActive());
   EXPECT_TRUE(layoutModel->hasElement("floatingWindow", "lyrics"));
   EXPECT_FALSE(layoutModel->hasElement("rightSidebar", "lyrics"));
+
+  // Verify logical spatial zone order
+  QVariantList zones = layoutModel->getZones();
+  ASSERT_EQ(zones.size(), 9);
+  EXPECT_EQ(zones[0].toMap()["zoneId"].toString(), "headerBar");
+  EXPECT_EQ(zones[1].toMap()["zoneId"].toString(), "topPanel");
+  EXPECT_EQ(zones[2].toMap()["zoneId"].toString(), "leftSidebar");
+  EXPECT_EQ(zones[3].toMap()["zoneId"].toString(), "leftMainPanel");
+  EXPECT_EQ(zones[4].toMap()["zoneId"].toString(), "mainPanel");
+  EXPECT_EQ(zones[5].toMap()["zoneId"].toString(), "rightMainPanel");
+  EXPECT_EQ(zones[6].toMap()["zoneId"].toString(), "rightSidebar");
+  EXPECT_EQ(zones[7].toMap()["zoneId"].toString(), "bottomPanel");
+  EXPECT_EQ(zones[8].toMap()["zoneId"].toString(), "floatingWindow");
+
+  // Same-zone reordering
+  QVariantList headerBefore = layoutModel->getElementsForZone("headerBar");
+  ASSERT_GE(headerBefore.size(), 2);
+  QString firstEl = headerBefore[0].toMap()["elementId"].toString();
+  QString secondEl = headerBefore[1].toMap()["elementId"].toString();
+  layoutModel->moveElement(firstEl, "headerBar", 1);
+  QVariantList headerAfter = layoutModel->getElementsForZone("headerBar");
+  EXPECT_EQ(headerAfter[0].toMap()["elementId"].toString(), secondEl);
+  EXPECT_EQ(headerAfter[1].toMap()["elementId"].toString(), firstEl);
+
+  // Preset persistence round-trip using an isolated profile name
+  layoutModel->applyPreset("stage");
+  EXPECT_EQ(layoutModel->currentPreset(), "stage");
+  layoutModel->saveLayoutProfile("test_workspace_layout_roundtrip");
+
+  LayoutModel reloaded;
+  EXPECT_TRUE(reloaded.loadLayoutProfile("test_workspace_layout_roundtrip"));
+  EXPECT_EQ(reloaded.currentPreset(), "stage");
+  EXPECT_EQ(reloaded.getZoneMode("leftSidebar"), "auto_open");
+  EXPECT_EQ(reloaded.getZoneMode("rightSidebar"), "auto_open");
+
+  // Reset restores preset name to studio
+  reloaded.resetToDefaultLayout();
+  EXPECT_EQ(reloaded.currentPreset(), "studio");
+  EXPECT_EQ(reloaded.getZoneMode("leftSidebar"), "permanent");
+
+  // Available elements expose current zone name and description
+  QVariantList refreshedAll = reloaded.getAllAvailableElements();
+  bool foundNavigator = false;
+  for (const auto &item : refreshedAll) {
+    QVariantMap m = item.toMap();
+    if (m["elementId"].toString() == "navigator") {
+      foundNavigator = true;
+      EXPECT_EQ(m["currentZoneId"].toString(), "leftSidebar");
+      EXPECT_FALSE(m["currentZoneName"].toString().isEmpty());
+      EXPECT_FALSE(m["description"].toString().isEmpty());
+    }
+  }
+  EXPECT_TRUE(foundNavigator);
 }
 
 TEST_F(Phase6UiTest, ViewRegistryAndDynamicLayoutOverrides) {

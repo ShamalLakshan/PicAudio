@@ -28,6 +28,10 @@ public:
   void setDatabasePort(core::IMusicDatabasePort *dbPort);
   void setCacheDir(const QString &cacheDir);
   void cacheArtwork(const QString &artHash, const QByteArray &data);
+  void storeArtwork(const QString &artHash, const QByteArray &data,
+                    const QString &mimeType);
+  void clearCache();
+  void invalidateKeys(const QStringList &keys);
 
 private:
   QPixmap generatePlaceholder(const QString &id, int width, int height);
